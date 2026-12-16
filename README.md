@@ -1,0 +1,126 @@
+# X1X Portal Client (Windows)
+
+A native Windows (WinForms, .NET 8) client for the **Xuper / X1X** IPTV portal
+(the system the `x1x.apk` Android app talks to). It signs in with your existing
+account, browses live channels, movies and series with artwork and EPG, and
+plays streams in **VLC**.
+
+Everything this app does is client-side only: it speaks the same public HTTP
+API of the portal your credentials already grant you access to. It does not
+modify, patch or repackage the original app in any way.
+
+---
+
+## Features
+
+* **Sign in** with your existing Xuper credentials (`v8/login`) — automatic
+  session keep-alive via the heartbeat (`v5/heartbeat`), token rotation included.
+* **Live TV** — the full channel list (`v6/getLiveData`) with filter-as-you-type,
+  channel details and **EPG** (`v3/getProgram`).
+* **Movies & Series** — the portal's home sections and column tree
+  (`getHome`, `getNextColumns`, `v3/getColumnContents`), full detail records
+  (`v4/getItemData`), posters, and text search across the catalogue
+  (`v3/searchByName`).
+* **Details + playback selection** for every channel / movie / series:
+  * quality variants (live `liveAddressList`, VOD `totalMovieList`),
+  * audio tracks (VOD `movieList` — each audio rendition has its own
+    contentId + license),
+  * subtitle tracks (`subtitleList` — files are downloaded and handed to VLC
+    automatically),
+  * episode picker for series (`startPlayVOD` episode list).
+* **Play in VLC** — one button resolves the stream URL and launches VLC
+  (`--sub-file` is set when you pick a subtitle).
+* Standard Windows networking — **VPN / system proxy applies automatically**,
+  no special configuration needed.
+
+## Requirements
+
+* Windows 10/11 (x64)
+* [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+* [VLC media player](https://www.videolan.org/vlc/) (the app finds it in the
+  registry / Program Files, or asks once)
+
+## Build
+
+```
+dotnet build -c Release
+```
+or publish a self-contained folder:
+```
+dotnet publish -c Release -r win-x64 --self-contained false -o publish
+```
+`build-windows.bat` runs the publish step for you. The project also builds
+cross-platform (`EnableWindowsTargeting`) so you can compile it on any machine
+with the .NET 8 SDK.
+
+## Where things are stored
+
+Settings live in `%APPDATA%\X1XPortalClient\settings.json`:
+server addresses, remembered credentials (plaintext — same as the original
+app's `user_password_new` preference; uncheck *Remember* to store nothing),
+VLC path, the persisted synthetic-device seed, and the two stream URL
+templates.
+
+## How playback resolution works — please read
+
+The original app assembles the **final stream URL inside a native P2P-CDN SDK**
+(`libranger-jni.so`, the "Ranger" engine): it receives the CDN list from
+`v14/getSlbInfo` plus the `playCode`/`license` pair and constructs the URL
+internally — the Java layer never sees the template, so no independent client
+can copy it verbatim from static analysis alone.
+
+This client therefore:
+
+1. fetches the CDN list once (`v14/getSlbInfo`),
+2. matches your selected quality/audio (`playCode` + `license` + `tag`) against
+   the CDN entries (same tag-matching the original does),
+3. builds **candidate URLs** from a configurable template
+   (`Tools → Stream URL templates…`; default
+   `{main_addr}/{playCode}.{ext}?license={license}&token={token}&{gslb_params}`),
+   plus every raw `url_list` entry and its `link=` parameter,
+4. shows all candidates in the **Stream** combo — press **Play** to try the
+   selected one in VLC, **Copy URL** to take it elsewhere, and
+   **Playback data…** to see every raw field (playCode, license, CDN
+   addresses, tokens, gslb params) so you can identify the working pattern.
+
+If the default template does not play for your provider, open
+**Playback data…**, compare the raw fields with a stream the Android app
+plays, and pin the correct template once — it is saved in settings. The
+companion document **X1X_Portal_API_Reference.docx** documents the whole
+protocol, including everything known about the playback chain and its
+limits.
+
+## VPN / geo-restrictions
+
+The app uses the normal Windows network stack. If your country blocks the
+portal or the CDN, start the VPN (system-wide) before launching the app —
+traffic then flows through it automatically, including to the streaming
+servers. There is nothing special to configure in the app itself. The
+original app's trust-all TLS behaviour is mirrored by default (editable in
+`settings.json` → `AcceptAllCertificates`) because some of the portal's
+certificates do not validate against standard roots.
+
+## Project layout
+
+```
+X1XPortalClient/
+├── Program.cs                  entry point
+├── Crypto/PortalCrypto.cs      3DES-ECB wire crypto (verified against the original)
+├── DeviceIdentity.cs           synthetic device profile (FocuzIdentityHelper port)
+├── Portal/
+│   ├── PortalClient.cs          HTTP stack: encryption, headers, failover, endpoints
+│   ├── PortalModels.cs          request/response beans
+│   └── Session.cs               userId / userToken / portalCode session state
+├── PlaybackResolver.cs          CDN matching + candidate URL builder
+├── VlcLauncher.cs               VLC discovery + launch
+├── AppSettings.cs               %APPDATA% persistence
+└── UI/
+    ├── LoginForm.cs             sign-in
+    ├── MainForm.cs              tabs: Live TV / Movies & Series / Search
+    ├── MainForm.Details.cs      details panel + playback selection
+    ├── ImageLoader.cs           poster cache
+    └── SubtitleHttp.cs          subtitle downloads
+```
+
+See **X1X_Portal_API_Reference.docx** for the full server API documentation.
+"# X1XPortal" 
