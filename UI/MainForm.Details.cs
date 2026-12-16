@@ -1,0 +1,566 @@
+using System.Text;
+using X1XPortalClient.Crypto;
+using X1XPortalClient.Portal;
+
+namespace X1XPortalClient.UI;
+
+/// <summary>Selection, detail rendering and playback logic for MainForm.</summary>
+public sealed partial class MainForm
+{
+    private sealed record ComboItem<T>(string Text, T Value)
+    {
+        public override string ToString() => Text;
+    }
+
+    private readonly Dictionary<TreeNode, ColumnState> _columnStates = new();
+    
+
+    private void CancelDetailWork()
+    {
+        _detailCts?.Cancel();
+        _detailCts?.Dispose();
+        _detailCts = new CancellationTokenSource();
+    }
+
+    private void ClearDetails()
+    {
+        CancelDetailWork();
+        _currentChannel = null;
+        _currentAsset = null;
+        _currentVod = null;
+        _currentCandidates.Clear();
+        _lblTitle.Text = "Nothing selected";
+        _pic.Image = null;
+        _cboEpisode.Items.Clear();
+        _cboQuality.Items.Clear();
+        _cboAudio.Items.Clear();
+        _cboSubtitle.Items.Clear();
+        _cboStream.Items.Clear();
+        _txtInfo.Text = "Select a channel, movie or series to see its details, then press Play.";
+    }
+
+    /* ════════════════════════════ live channels ════════════════════════════ */
+
+    private void OnChannelSelected()
+    {
+        if (_loading) return;
+        if (_lvChannels.SelectedItems.Count == 0) return;
+        if (_lvChannels.SelectedItems[0].Tag is not Channel channel) return;
+        _ = SelectChannelAsync(channel);
+    }
+
+    private async Task SelectChannelAsync(Channel c)
+    {
+        CancelDetailWork();
+        var ct = _detailCts!.Token;
+        _currentChannel = c;
+        _currentAsset = null;
+        _currentVod = null;
+
+        _lblTitle.Text = c.Name ?? "";
+        _pic.Image = null;
+        _cboEpisode.Items.Clear();
+        _cboAudio.Items.Clear();
+        _cboSubtitle.Items.Clear();
+        _cboStream.Items.Clear();
+        _cboQuality.Items.Clear();
+        if (c.LiveAddressList is { Count: > 0 })
+            foreach (var la in c.LiveAddressList)
+                _cboQuality.Items.Add(new ComboItem<LiveAddress>(LiveQualityLabel(la), la));
+        if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0; // → OnQualityChanged fills candidates
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"Channel {c.ChannelNumber} — {c.Name}");
+        sb.AppendLine($"code: {c.ChannelCode}   quality: {c.Quality}   video: {c.SupportVideoType}");
+        if (!string.IsNullOrEmpty(c.Alias)) sb.AppendLine($"alias: {c.Alias}");
+        if (!string.IsNullOrEmpty(c.Tags)) sb.AppendLine($"tags: {c.Tags}");
+        if (c.Restricted is "1") sb.AppendLine("restricted: yes");
+        if (c.LiveAddressList is { Count: > 0 })
+            sb.AppendLine($"play variants: {c.LiveAddressList.Count} (playCode x license pairs)");
+        _txtInfo.Text = sb.ToString();
+        SetStatus($"Selected channel: {c.Name}");
+
+        var icon = ImageLoader.LoadAsync(
+            !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl, ct);
+        Task<EpgData?> epg;
+        try { epg = _client.GetProgramAsync(c.ChannelCode ?? ""); }
+        catch { epg = Task.FromResult<EpgData?>(null); }
+        try { await Task.WhenAll(icon, epg); } catch { /* individual results inspected below */ }
+        if (ct.IsCancellationRequested || IsDisposed) return;
+
+        if (icon.Status == TaskStatus.RanToCompletion && icon.Result is { } img) _pic.Image = img;
+        var epgData = epg.Status == TaskStatus.RanToCompletion ? epg.Result : null;
+        if (epgData?.ProgramList is { Count: > 0 })
+        {
+            _txtInfo.AppendText("\r\nEPG (v3/getProgram):");
+            foreach (var p in epgData.ProgramList.Take(8))
+                _txtInfo.AppendText($"\r\n  {p.StartTime} – {p.EndTime}  {p.ProgramName}");
+        }
+    }
+
+    private static string LiveQualityLabel(LiveAddress la)
+    {
+        var q = string.IsNullOrWhiteSpace(la.Quality) ? "auto" : $"Q{la.Quality}";
+        var ext = PlaybackResolver.GuessExtension(la.AvFormat);
+        return $"{q} · {ext}{(string.IsNullOrEmpty(la.Tag) ? "" : $" · {la.Tag}")}";
+    }
+
+    /* ════════════════════════════ VOD assets ════════════════════════════ */
+
+    private void OnAssetSelected(IReadOnlyList<AssetItem> source)
+    {
+        if (_loading) return;
+        var lv = ReferenceEquals(source, _currentAssets) ? _lvAssets : _lvSearch;
+        if (lv.SelectedItems.Count == 0) return;
+        if (lv.SelectedItems[0].Tag is not AssetItem asset) return;
+        _ = SelectAssetAsync(asset);
+    }
+
+    private async Task SelectAssetAsync(AssetItem asset)
+    {
+        CancelDetailWork();
+        var ct = _detailCts!.Token;
+        _currentChannel = null;
+        _currentAsset = asset;
+        _currentVod = null;
+
+        _lblTitle.Text = asset.Name ?? "";
+        _pic.Image = null;
+        _cboEpisode.Items.Clear();
+        _cboQuality.Items.Clear();
+        _cboAudio.Items.Clear();
+        _cboSubtitle.Items.Clear();
+        _cboStream.Items.Clear();
+
+        var sb = new StringBuilder();
+        AppendAssetInfo(sb, asset, fromServer: false);
+        _txtInfo.Text = sb.ToString();
+        SetStatus($"Selected: {asset.Name} — loading playback data …");
+
+        // Poster + full detail record (v4/getItemData) + playback data (v10/startPlayVOD)
+        var poster = ImageLoader.LoadAsync(asset.BestPoster(), ct);
+        var detail = SafeCall(() => _client.GetItemDataAsync(asset.ContentId ?? "", ct), ct);
+        var isSeries = TypeLabel(asset) == "series" || asset.VolumnCount > 0;
+        var play = SafeCall(() => isSeries
+            ? _client.StartPlayVodAsync(asset.ContentId ?? "", asset.ContentId ?? "")
+            : _client.StartPlayVodAsync(asset.ContentId ?? ""), ct);
+        try { await Task.WhenAll(poster, detail, play); } catch { /* individual results inspected below */ }
+        if (ct.IsCancellationRequested || IsDisposed) return;
+
+        if (poster.Status == TaskStatus.RanToCompletion && poster.Result is { } img) _pic.Image = img;
+
+        if (detail.Status == TaskStatus.RanToCompletion && detail.Result?.AssetData is { } full)
+        {
+            var sb2 = new StringBuilder();
+            AppendAssetInfo(sb2, full, fromServer: true);
+            _txtInfo.Text = sb2.ToString();
+        }
+
+        if (play.Status == TaskStatus.RanToCompletion && play.Result is { } vod)
+        {
+            _currentVod = vod;
+            if (vod.EpisodeList is { Count: > 0 })
+            {
+                foreach (var ep in vod.EpisodeList.OrderBy(e => e.EpisodeNumber))
+                    _cboEpisode.Items.Add(new ComboItem<VodEpisode>(
+                        vod.EpisodeList.Count > 1 ? $"Episode {ep.EpisodeNumber}" : (vod.Name ?? "Play"), ep));
+                _cboEpisode.SelectedIndex = 0; // → OnEpisodeChanged
+            }
+            else if (!string.IsNullOrWhiteSpace(vod.Name))
+            {
+                _txtInfo.AppendText($"\r\nname: {vod.Name}  seriesFlag: {vod.SeriesFlag}  free: {vod.VodFreeFlag}");
+            }
+            SetStatus($"Playback data loaded: {vod.EpisodeList?.Count ?? 0} episode(s).");
+        }
+        else
+        {
+            _txtInfo.AppendText("\r\nCould not load playback data (startPlayVOD).");
+        }
+    }
+
+    private static void AppendAssetInfo(StringBuilder sb, AssetItem a, bool fromServer)
+    {
+        sb.AppendLine(a.Name ?? "");
+        sb.AppendLine($"contentId: {a.ContentId}   type: {TypeLabel(a)}");
+        if (a.Score > 0) sb.Append("score: ").Append(a.Score.ToString("0.#")).Append("   ");
+        if (!string.IsNullOrWhiteSpace(a.Duration)) sb.Append("duration: ").Append(a.Duration);
+        sb.AppendLine();
+        if (!string.IsNullOrWhiteSpace(a.Director)) sb.AppendLine($"director: {a.Director}");
+        if (!string.IsNullOrWhiteSpace(a.ActorDisplay)) sb.AppendLine($"cast: {a.ActorDisplay}");
+        if (!string.IsNullOrWhiteSpace(a.Tags)) sb.AppendLine($"tags: {a.Tags}");
+        if (a.VolumnCount > 0) sb.AppendLine($"episodes: {a.VolumnCount}   updated: +{a.UpdateCount}");
+        if (a.MoreAudio > 0 || a.MoreSubtitle > 0)
+            sb.AppendLine($"multi-audio: {(a.MoreAudio > 0 ? "yes" : "no")}   multi-subtitle: {(a.MoreSubtitle > 0 ? "yes" : "no")}");
+        if (!string.IsNullOrWhiteSpace(a.ShelveTime)) sb.AppendLine($"released: {a.ShelveTime}");
+        if (!string.IsNullOrWhiteSpace(a.Description)) sb.AppendLine($"\r\n{a.Description}");
+        if (!string.IsNullOrWhiteSpace(a.Viewpoint)) sb.AppendLine($"\r\n{a.Viewpoint}");
+        if (!fromServer) sb.AppendLine("\r\n(loading full details …)");
+    }
+
+    private static async Task<T?> SafeCall<T>(Func<Task<T?>> call, CancellationToken ct) where T : class
+    {
+        try
+        {
+            return await call().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /* ════════════════════════════ combo cascade ════════════════════════════ */
+
+    private void OnEpisodeChanged()
+    {
+        if (_currentVod?.EpisodeList is not { Count: > 0 }) return;
+        if (_cboEpisode.SelectedItem is not ComboItem<VodEpisode> ep) return;
+
+        _cboQuality.Items.Clear();
+        _cboSubtitle.Items.Clear();
+        _cboAudio.Items.Clear();
+        _cboStream.Items.Clear();
+        _currentCandidates.Clear();
+
+        foreach (var g in ep.Value.TotalMovieList ?? new List<QualityGroup>())
+            _cboQuality.Items.Add(new ComboItem<QualityGroup>(VodQualityLabel(g), g));
+        if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0; // → OnQualityChanged
+
+        if (ep.Value.SubtitleList is { Count: > 0 })
+        {
+            _cboSubtitle.Items.Add("Off");
+            foreach (var st in ep.Value.SubtitleList)
+                _cboSubtitle.Items.Add(new ComboItem<SubtitleTrack>(
+                    string.IsNullOrWhiteSpace(st.Language) ? "track" : st.Language +
+                    (string.IsNullOrWhiteSpace(st.TransLanguage) ? "" : $" → {st.TransLanguage}"), st));
+            _cboSubtitle.SelectedIndex = 0;
+        }
+    }
+
+    private static string VodQualityLabel(QualityGroup g)
+    {
+        var q = g.Quality is "1" or "2" or "3" or "4" ? $"Q{g.Quality}" : (g.Quality ?? "auto");
+        var audioCount = g.MovieList?.Count ?? 0;
+        return audioCount > 1 ? $"{q} · {audioCount} audio tracks" : q;
+    }
+
+    private void OnQualityChanged()
+    {
+        // Live channels: quality combo holds LiveAddress items directly.
+        if (_currentChannel is { } ch && _cboQuality.SelectedItem is ComboItem<LiveAddress> la)
+        {
+            var source = new PlaySource(
+                ch.Name ?? "live",
+                la.Value.PlayCode ?? "",
+                la.Value.License ?? "",
+                la.Value.Tag ?? "",
+                la.Value.Quality ?? "",
+                la.Value.AvFormat ?? "");
+            FillCandidates(source, _settings.LiveUrlTemplate);
+            return;
+        }
+
+        // VOD: quality holds QualityGroup items; audio combo is filled from its movieList.
+        if (_cboQuality.SelectedItem is ComboItem<QualityGroup> group)
+        {
+            _cboAudio.Items.Clear();
+            _cboStream.Items.Clear();
+            _currentCandidates.Clear();
+            foreach (var m in group.Value.MovieList ?? new List<MediaSource>())
+            {
+                var label = string.IsNullOrWhiteSpace(m.AudioInfo) || m.AudioInfo == "unkown"
+                    ? "default audio"
+                    : m.AudioInfo;
+                _cboAudio.Items.Add(new ComboItem<MediaSource>(label, m));
+            }
+            if (_cboAudio.Items.Count > 0) _cboAudio.SelectedIndex = 0; // → OnAudioChanged
+        }
+    }
+
+    private void OnAudioChanged()
+    {
+        if (_cboAudio.SelectedItem is not ComboItem<MediaSource> media) return;
+        var license = media.Value.LicenseList is { Count: > 0 } ? media.Value.LicenseList[0] : null;
+        if (license is null)
+        {
+            _cboStream.Items.Clear();
+            _currentCandidates.Clear();
+            _txtInfo.AppendText("\r\n(no license in movieList entry — cannot resolve a stream)");
+            return;
+        }
+        var source = new PlaySource(
+            _currentAsset?.Name ?? "vod",
+            media.Value.ContentId ?? "",
+            license.License ?? "",
+            license.Tag ?? "",
+            media.Value.Quality ?? "",
+            media.Value.VideoFormat ?? "");
+        FillCandidates(source, _settings.VodUrlTemplate);
+    }
+
+    private void FillCandidates(PlaySource source, string template)
+    {
+        _currentCandidates = PlaybackResolver.BuildCandidates(source, _slb, template);
+        _cboStream.Items.Clear();
+        foreach (var cand in _currentCandidates)
+            _cboStream.Items.Add(new ComboItem<Candidate>(cand.Name, cand));
+        if (_cboStream.Items.Count > 0)
+        {
+            _cboStream.SelectedIndex = 0;
+            SetStatus($"{_currentCandidates.Count} stream URL candidates built from the CDN list.");
+        }
+        else
+        {
+            _cboStream.Items.Add(new ComboItem<Candidate>("no CDN data — reload the CDN list?", new Candidate("none", "", "")));
+            _cboStream.SelectedIndex = 0;
+            SetStatus("No CDN list loaded yet (Data → Reload CDN list).");
+        }
+    }
+
+    /* ════════════════════════════ columns / search ════════════════════════════ */
+
+    private async Task OnColumnSelectedAsync(TreeNode node)
+    {
+        switch (node.Tag)
+        {
+            case HomeSection section:
+            {
+                var state = new ColumnState
+                {
+                    Code = section.Code ?? "",
+                    Items = section.AssetList ?? new List<AssetItem>(),
+                };
+                _columnStates[node] = state;
+                _currentAssets = state.Items;
+                ApplyAssetFilter();
+                SetStatus($"Section: {section.Name} — {state.Items.Count} items.");
+                if (state.Items.Count == 0) await LoadColumnPageAsync(node, firstLoad: true);
+                break;
+            }
+            case ChildColumn child:
+            {
+                if (!_columnStates.TryGetValue(node, out var state))
+                {
+                    state = new ColumnState { Code = child.Code ?? "" };
+                    _columnStates[node] = state;
+                }
+                _currentAssets = state.Items;
+                ApplyAssetFilter();
+                await LoadColumnPageAsync(node, firstLoad: state.Items.Count == 0);
+                break;
+            }
+        }
+    }
+
+    private async Task LoadColumnPageAsync(TreeNode node, bool firstLoad)
+    {
+        if (!_columnStates.TryGetValue(node, out var state) || string.IsNullOrWhiteSpace(state.Code))
+        {
+            SetStatus("This column has no code — cannot page its content.");
+            return;
+        }
+        SetStatus($"Loading column {state.Code} page {state.Page + 1} (getNextColumns) …");
+        try
+        {
+            var data = await _client.GetNextColumnsAsync(state.Code, "", state.Page + 1, 60);
+            state.Page++;
+            var added = 0;
+            foreach (var sec in data?.RecommendList ?? new List<HomeSection>())
+                foreach (var item in sec.AssetList ?? new List<AssetItem>())
+                {
+                    state.Items.Add(item);
+                    added++;
+                }
+            _currentAssets = state.Items;
+            ApplyAssetFilter();
+            SetStatus(added > 0
+                ? $"Column {state.Code}: +{added} items (page {state.Page})."
+                : $"Column {state.Code}: no more items.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Column load failed: " + ex.Message);
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (_treeColumns.SelectedNode is { } node)
+            await LoadColumnPageAsync(node, firstLoad: false);
+    }
+
+    private async Task RunSearchAsync()
+    {
+        var q = _txtSearch.Text.Trim();
+        if (q.Length == 0) return;
+        SetStatus($"Searching “{q}” (v3/searchByName) …");
+        try
+        {
+            var data = await _client.SearchByNameAsync(q, 1, 60);
+            _lvSearch.BeginUpdate();
+            _lvSearch.Items.Clear();
+            var total = 0;
+            foreach (var group in data?.SearchItemList ?? new List<SearchItemGroup>())
+                foreach (var item in group.ItemList ?? new List<AssetItem>())
+                {
+                    var lvi = AssetItemToListItem(item);
+                    // keep the group's programType visible
+                    if (!string.IsNullOrWhiteSpace(group.ProgramType) && TypeLabel(item) != group.ProgramType.ToLowerInvariant())
+                        lvi.SubItems[1].Text = group.ProgramType;
+                    _lvSearch.Items.Add(lvi);
+                    total++;
+                }
+            _lvSearch.EndUpdate();
+            SetStatus(total > 0 ? $"{total} result(s)." : "No results.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Search failed: " + ex.Message);
+        }
+    }
+
+    /* ════════════════════════════ playback ════════════════════════════ */
+
+    private Candidate? SelectedCandidate()
+    {
+        if (_cboStream.SelectedItem is ComboItem<Candidate> c && !string.IsNullOrEmpty(c.Value.Url)) return c.Value;
+        return _currentCandidates.Count > 0 ? _currentCandidates[0] : null;
+    }
+
+    private void PlayCurrent()
+    {
+        var candidate = SelectedCandidate();
+        if (candidate is null)
+        {
+            SetStatus("No stream URL — select a channel/movie first (and load the CDN list).");
+            return;
+        }
+        try
+        {
+            var vlc = VlcLauncher.EnsureVlc(this, _settings);
+            if (vlc is null) return;
+            VlcLauncher.Play(vlc, candidate.Url, DownloadSubtitleIfNeeded());
+            SetStatus("Launched in VLC: " + (candidate.Url.Length > 96 ? candidate.Url[..96] + "…" : candidate.Url));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not start VLC:\n\n" + ex.Message, "Playback",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private string? DownloadSubtitleIfNeeded()
+    {
+        try
+        {
+            if (_cboSubtitle.SelectedItem is not ComboItem<SubtitleTrack> track) return null;
+            var file = track.Value.File?.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Url));
+            if (file is null) return null;
+
+            var content = SubtitleHttp.DownloadString(file.Url!);
+            // Subtitle payloads may arrive as the same hex(3DES) wire format — try the subtitle key first.
+            if (content.Length > 32 && content.Length % 2 == 0 && content.All(Uri.IsHexDigit))
+            {
+                try
+                {
+                    var plain = PortalCrypto.Decrypt(content, PortalCrypto.SubtitleKey);
+                    if (plain.Length > 0) content = plain;
+                }
+                catch { /* serve the raw bytes if it does not decrypt */ }
+            }
+            var path = Path.Combine(Path.GetTempPath(), $"x1x_sub_{track.Value.Language ?? "track"}.srt");
+            File.WriteAllText(path, content);
+            return path;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void CopyCurrentUrl()
+    {
+        var candidate = SelectedCandidate();
+        if (candidate is null)
+        {
+            SetStatus("Nothing to copy.");
+            return;
+        }
+        try
+        {
+            Clipboard.SetText(candidate.Url);
+            SetStatus("Stream URL copied to clipboard.");
+        }
+        catch
+        {
+            SetStatus("Copy failed.");
+        }
+    }
+
+    private void ShowPlaybackData()
+    {
+        var sb = new StringBuilder();
+        if (_currentChannel is { } ch)
+        {
+            sb.AppendLine("LIVE CHANNEL");
+            sb.AppendLine($"channelCode: {ch.ChannelCode}");
+            if (ch.LiveAddressList is { Count: > 0 })
+            {
+                sb.AppendLine($"\r\nliveAddressList ({ch.LiveAddressList.Count}):");
+                foreach (var la in ch.LiveAddressList)
+                    sb.AppendLine($"  quality={la.Quality} format={la.AvFormat} tag={la.Tag} cdnType={la.CdnType}\r\n    playCode={la.PlayCode}\r\n    license={la.License}");
+            }
+        }
+        if (_currentVod is { } vod)
+        {
+            sb.AppendLine("VOD PLAYBACK DATA");
+            sb.AppendLine($"name={vod.Name} seriesFlag={vod.SeriesFlag} free={vod.VodFreeFlag}");
+            foreach (var ep in vod.EpisodeList ?? new List<VodEpisode>())
+            {
+                sb.AppendLine($"\r\nEpisode {ep.EpisodeNumber} (programContentId {ep.ProgramContentId}):");
+                foreach (var q in ep.TotalMovieList ?? new List<QualityGroup>())
+                    foreach (var m in q.MovieList ?? new List<MediaSource>())
+                        sb.AppendLine($"  Q{q.Quality} audio={m.AudioInfo} video={m.VideoFormat} contentId={m.ContentId}\r\n    licenseList: {(m.LicenseList is null ? "-" : string.Join(" | ", m.LicenseList.Select(l => $"tag={l.Tag} {l.License}")))}");
+                foreach (var st in ep.SubtitleList ?? new List<SubtitleTrack>())
+                    foreach (var f in st.File ?? new List<SubtitleFile>())
+                        sb.AppendLine($"  subtitle [{st.Language}] {f.FileType} {f.Url}");
+            }
+        }
+        sb.AppendLine("\r\nCDN LIST (v14/getSlbInfo)");
+        foreach (var cdn in _slb?.CdnList ?? new List<CdnEntry>())
+        {
+            sb.AppendLine($"  {cdn.Tag} ({PlaybackResolver.CdnTypeName(cdn.CdnType)}) id={cdn.CdnId} weight={cdn.Weight}");
+            sb.AppendLine($"    main={cdn.MainAddr}  spare={cdn.SparedAddr}");
+            sb.AppendLine($"    token={cdn.Token}  gslb={cdn.GslbParams}");
+            foreach (var u in cdn.UrlList ?? new List<CdnUrl>())
+                sb.AppendLine($"    url[{u.Tag}] {u.Url}");
+        }
+        sb.AppendLine("\r\nCANDIDATE URLS");
+        foreach (var c in _currentCandidates)
+            sb.AppendLine($"  [{c.Name}]\r\n    {c.Url}");
+
+        using var dlg = new Form
+        {
+            Text = "Playback data",
+            Font = Font,
+            StartPosition = FormStartPosition.CenterParent,
+            Size = new Size(760, 560),
+        };
+        var txt = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Both,
+            BackColor = SystemColors.Window,
+            Text = sb.ToString(),
+            WordWrap = false,
+        };
+        dlg.Controls.Add(txt);
+        dlg.ShowDialog(this);
+    }
+}

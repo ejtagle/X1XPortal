@@ -1,0 +1,584 @@
+using X1XPortalClient.Portal;
+
+namespace X1XPortalClient.UI;
+
+/// <summary>
+/// Main catalogue browser: Live TV / Movies && Series / Search tabs above a shared
+/// details panel with poster, info, quality-audio-subtitle selectors and VLC playback.
+/// </summary>
+public sealed partial class MainForm : Form
+{
+    private readonly PortalClient _client;
+    private readonly Session _session;
+    private readonly LoginData _login;
+    private readonly AppSettings _settings;
+
+    private readonly System.Windows.Forms.Timer _heartbeatTimer = new();
+
+    // ── catalogues (full lists, cached; the visible lists are filtered views) ──
+    private List<Channel> _channels = new();
+    private List<HomeSection> _homeSections = new();
+    private SlbInfoData? _slb;
+    private string _dataVersion = "";
+    private string _expireTimeStr = "";
+
+    // ── live tab ──
+    private TextBox _txtLiveFilter = null!;
+    private ListView _lvChannels = null!;
+
+    // ── vod tab ──
+    private TreeView _treeColumns = null!;
+    private Button _btnMore = null!;
+    private TextBox _txtVodFilter = null!;
+    private ListView _lvAssets = null!;
+    private List<AssetItem> _currentAssets = new();
+
+    // ── search tab ──
+    private TextBox _txtSearch = null!;
+    private Button _btnSearch = null!;
+    private ListView _lvSearch = null!;
+
+    // ── details panel ──
+    private PictureBox _pic = null!;
+    private Label _lblTitle = null!;
+    private ComboBox _cboEpisode = null!, _cboQuality = null!, _cboAudio = null!, _cboSubtitle = null!, _cboStream = null!;
+    private Button _btnPlay = null!, _btnCopyUrl = null!, _btnRawData = null!;
+    private TextBox _txtInfo = null!;
+    private Panel _details = null!;
+
+    private ToolStripStatusLabel _lblStatus = null!, _lblHeartbeat = null!;
+
+    // ── selection state ──
+    private CancellationTokenSource? _detailCts;
+    private Channel? _currentChannel;
+    private AssetItem? _currentAsset;
+    private StartPlayVodData? _currentVod;
+    private List<Candidate> _currentCandidates = new();
+
+    /// <summary>Browse state for one column node in the catalogue tree.</summary>
+    private sealed class ColumnState
+    {
+        public string Code = "";
+        public int Page;
+        public List<AssetItem> Items = new();
+    }
+
+    public MainForm(PortalClient client, Session session, LoginData login, AppSettings settings)
+    {
+        _client = client ?? throw new ArgumentNullException(nameof(client));
+        _session = session;
+        _login = login;
+        _settings = settings;
+        InitializeLayout();
+        ClearDetails();
+
+        Load += async (_, _) => await LoadAllAsync();
+        FormClosed += (_, _) =>
+        {
+            _detailCts?.Cancel();
+            _heartbeatTimer.Stop();
+            _heartbeatTimer.Dispose();
+        };
+    }
+
+    /* ════════════════════════════ layout ════════════════════════════ */
+
+    private void InitializeLayout()
+    {
+        Text = $"X1X Portal Client — {_login.UserId} @ {_client.PrimaryServer}";
+        Font = new Font("Segoe UI", 9f);
+        ClientSize = new Size(1120, 720);
+        MinimumSize = new Size(940, 620);
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoScaleMode = AutoScaleMode.Dpi;
+
+        // ── menu ──
+        var menu = new MenuStrip();
+        var mFile = new ToolStripMenuItem("&File");
+        var miSignOut = new ToolStripMenuItem("Sign &out", null, (_, _) => { DialogResult = DialogResult.Retry; Close(); });
+        var miExit = new ToolStripMenuItem("E&xit", null, (_, _) => Close());
+        mFile.DropDownItems.AddRange(new ToolStripItem[] { miSignOut, new ToolStripSeparator(), miExit });
+
+        var mData = new ToolStripMenuItem("&Data");
+        var miRefresh = new ToolStripMenuItem("&Refresh everything", null, async (_, _) => await LoadAllAsync()) { ShortcutKeys = Keys.F5 };
+        var miCdn = new ToolStripMenuItem("Reload &CDN list", null, async (_, _) => await LoadCdnAsync());
+        mData.DropDownItems.AddRange(new ToolStripItem[] { miRefresh, miCdn });
+
+        var mTools = new ToolStripMenuItem("&Tools");
+        var miTemplates = new ToolStripMenuItem("Stream URL &templates…", null, (_, _) => EditTemplates());
+        mTools.DropDownItems.Add(miTemplates);
+
+        menu.Items.AddRange(new ToolStripItem[] { mFile, mData, mTools });
+        MainMenuStrip = menu;
+
+        // ── account strip ──
+        var strip = new ToolStrip();
+        var account = new ToolStripLabel(AccountText()) { Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        strip.Items.Add(account);
+        strip.Items.Add(new ToolStripSeparator());
+        var netInfo = new ToolStripLabel(
+            "The app uses the normal Windows network stack — VPN / system proxy applies automatically.")
+        { ForeColor = SystemColors.GrayText };
+        strip.Items.Add(netInfo);
+
+        // ── tabs ──
+        _tabs = new TabControl { Dock = DockStyle.Fill };
+
+        // Live TV tab
+        var livePage = new TabPage("Live TV");
+        var liveTop = new Panel { Dock = DockStyle.Top, Height = 34 };
+        _txtLiveFilter = new TextBox { Location = new Point(60, 5), Width = 320 };
+        var lblLiveFilter = new Label { Text = "Filter:", Location = new Point(10, 8), AutoSize = true };
+        _lblLiveCount = new Label { Location = new Point(390, 8), AutoSize = true, ForeColor = SystemColors.GrayText };
+        liveTop.Controls.AddRange(new Control[] { lblLiveFilter, _txtLiveFilter, _lblLiveCount });
+        _lvChannels = MakeListView(("No.", 45), ("Channel", 250), ("Quality", 70), ("Format", 70), ("Tags", 180));
+        _lvChannels.Dock = DockStyle.Fill;
+        livePage.Controls.Add(_lvChannels);
+        livePage.Controls.Add(liveTop);
+        _txtLiveFilter.TextChanged += (_, _) => ApplyLiveFilter();
+
+        // VOD tab
+        var vodPage = new TabPage("Movies & Series");
+        var vodSplit = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            SplitterDistance = 300,
+            FixedPanel = FixedPanel.Panel1,
+        };
+        var treePanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        treePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        treePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+        _treeColumns = new TreeView { Dock = DockStyle.Fill, HideSelection = false };
+        _btnMore = new Button { Dock = DockStyle.Fill, Text = "Load more in this column →" };
+        treePanel.Controls.Add(_treeColumns, 0, 0);
+        treePanel.Controls.Add(_btnMore, 0, 1);
+        var assetsPanel = new Panel { Dock = DockStyle.Fill };
+        var vodTop = new Panel { Dock = DockStyle.Top, Height = 34 };
+        _txtVodFilter = new TextBox { Location = new Point(60, 5), Width = 320 };
+        var lblVodFilter = new Label { Text = "Filter:", Location = new Point(10, 8), AutoSize = true };
+        _lblVodCount = new Label { Location = new Point(390, 8), AutoSize = true, ForeColor = SystemColors.GrayText };
+        vodTop.Controls.AddRange(new Control[] { lblVodFilter, _txtVodFilter, _lblVodCount });
+        _lvAssets = MakeListView(("Title", 320), ("Type", 90), ("Score", 55), ("Episodes", 70), ("Updated", 80));
+        _lvAssets.Dock = DockStyle.Fill;
+        assetsPanel.Controls.Add(_lvAssets);
+        assetsPanel.Controls.Add(vodTop);
+        vodSplit.Panel1.Controls.Add(treePanel);
+        vodSplit.Panel2.Controls.Add(assetsPanel);
+        vodPage.Controls.Add(vodSplit);
+        _txtVodFilter.TextChanged += (_, _) => ApplyAssetFilter();
+
+        // Search tab
+        var searchPage = new TabPage("Search");
+        var searchTop = new Panel { Dock = DockStyle.Top, Height = 34 };
+        _txtSearch = new TextBox { Location = new Point(10, 5), Width = 340 };
+        _btnSearch = new Button { Text = "Search", Location = new Point(356, 4), Width = 80 };
+        _lblSearchHint = new Label
+        {
+            Location = new Point(450, 8),
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+            Text = "Searches the VOD catalogue (v3/searchByName).",
+        };
+        searchTop.Controls.AddRange(new Control[] { _txtSearch, _btnSearch, _lblSearchHint });
+        _lvSearch = MakeListView(("Title", 320), ("Type", 90), ("Score", 55), ("Episodes", 70), ("Updated", 80));
+        _lvSearch.Dock = DockStyle.Fill;
+        searchPage.Controls.Add(_lvSearch);
+        searchPage.Controls.Add(searchTop);
+
+        _tabs.TabPages.AddRange(new TabPage[] { livePage, vodPage, searchPage });
+
+        // ── details panel ──
+        _details = new Panel { Dock = DockStyle.Fill, Height = 252, Padding = new Padding(0) };
+        _pic = new PictureBox
+        {
+            Location = new Point(10, 10),
+            Size = new Size(150, 212),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = SystemColors.ControlLightLight,
+        };
+        _lblTitle = new Label
+        {
+            Location = new Point(172, 10),
+            Size = new Size(700, 26),
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+            AutoEllipsis = true,
+        };
+
+        _cboEpisode = MakeCombo(72, 40, 300);
+        _cboQuality = MakeCombo(390, 40, 130);
+        _cboAudio = MakeCombo(536, 40, 170);
+        _cboSubtitle = MakeCombo(72, 78, 170);
+        _cboStream = MakeCombo(258, 78, 330);
+        var rowLabels = new (string Text, int X, int Y)[]
+        {
+            ("Episode:", 10, 47), ("Quality:", 340, 47), ("Audio:", 500, 47),
+            ("Subtitles:", 10, 85), ("Stream:", 196, 85),
+        };
+        var comboLabels = rowLabels.Select(r => new Label
+        {
+            Text = r.Text,
+            Location = new Point(r.X, r.Y),
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+        }).ToArray();
+
+        _btnPlay = new Button
+        {
+            Text = "▶  Play in VLC",
+            Location = new Point(540, 74),
+            Size = new Size(120, 28),
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+        };
+        _btnCopyUrl = new Button { Text = "Copy URL", Location = new Point(666, 74), Size = new Size(90, 28) };
+        _btnRawData = new Button { Text = "Playback data…", Location = new Point(762, 74), Size = new Size(110, 28) };
+
+        _txtInfo = new TextBox
+        {
+            Location = new Point(172, 108),
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            BackColor = SystemColors.Window,
+        };
+
+        _details.Controls.AddRange(new Control[]
+        {
+            _pic, _lblTitle,
+            _cboEpisode, _cboQuality, _cboAudio, _cboSubtitle, _cboStream,
+            _btnPlay, _btnCopyUrl, _btnRawData, _txtInfo,
+        });
+        _details.Controls.AddRange(comboLabels);
+        _details.Resize += (_, _) => LayoutDetails();
+
+        // ── status strip ──
+        var status = new StatusStrip();
+        _lblStatus = new ToolStripStatusLabel("Ready.") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+        _lblHeartbeat = new ToolStripStatusLabel("heartbeat: —");
+        status.Items.AddRange(new ToolStripItem[] { _lblStatus, _lblHeartbeat });
+
+        // ── root ──
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 252));
+        root.Controls.Add(_tabs, 0, 0);
+        root.Controls.Add(_details, 0, 1);
+
+        Controls.Add(root);
+        Controls.Add(status);
+        Controls.Add(strip);
+        Controls.Add(menu);
+
+        // ── events ──
+        _lvChannels.SelectedIndexChanged += (_, _) => OnChannelSelected();
+        _lvAssets.SelectedIndexChanged += (_, _) => OnAssetSelected(_currentAssets);
+        _lvSearch.SelectedIndexChanged += (_, _) => OnAssetSelected(SearchResultsOf());
+        _lvChannels.DoubleClick += (_, _) => _btnPlay.PerformClick();
+        _lvAssets.DoubleClick += (_, _) => _btnPlay.PerformClick();
+        _lvSearch.DoubleClick += (_, _) => _btnPlay.PerformClick();
+        _treeColumns.AfterSelect += async (_, e) => { if (e.Node is { } n) await OnColumnSelectedAsync(n); };
+        _treeColumns.BeforeExpand += async (_, e) => { if (e.Node is { } n) await ExpandColumnNodeAsync(n); };
+        _btnMore.Click += async (_, _) => await LoadMoreAsync();
+        _btnSearch.Click += async (_, _) => await RunSearchAsync();
+        _txtSearch.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                await RunSearchAsync();
+            }
+        };
+        _btnPlay.Click += (_, _) => PlayCurrent();
+        _btnCopyUrl.Click += (_, _) => CopyCurrentUrl();
+        _btnRawData.Click += (_, _) => ShowPlaybackData();
+        _cboEpisode.SelectedIndexChanged += (_, _) => OnEpisodeChanged();
+        _cboQuality.SelectedIndexChanged += (_, _) => OnQualityChanged();
+        _cboAudio.SelectedIndexChanged += (_, _) => OnAudioChanged();
+
+        // heartbeat (v5) — keeps the token alive, mirroring ac.f1
+        _heartbeatTimer.Interval = Math.Max(30, _session.HeartbeatSeconds) * 1000;
+        _heartbeatTimer.Tick += async (_, _) => await HeartbeatTickAsync();
+        _heartbeatTimer.Start();
+        _ = HeartbeatTickAsync();
+
+        LayoutDetails();
+    }
+
+    private TabControl _tabs = null!;
+    private Label _lblLiveCount = null!, _lblVodCount = null!, _lblSearchHint = null!;
+
+    private static ListView MakeListView(params (string Name, int Width)[] columns)
+    {
+        var lv = new ListView
+        {
+            View = View.Details,
+            FullRowSelect = true,
+            HideSelection = false,
+            MultiSelect = false,
+            ShowItemToolTips = true,
+        };
+        foreach (var (name, width) in columns) lv.Columns.Add(name, width);
+        return lv;
+    }
+
+    private static ComboBox MakeCombo(int x, int y, int width)
+    {
+        return new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Location = new Point(x, y - 3),
+            Size = new Size(width, 23),
+        };
+    }
+
+    private void LayoutDetails()
+    {
+        var right = _details.ClientSize.Width - 10;
+        var w = Math.Max(240, right - 172);
+        _lblTitle.Width = w;
+        _txtInfo.Width = w;
+        _txtInfo.Height = Math.Max(60, _details.ClientSize.Height - _txtInfo.Top - 10);
+        // keep play buttons anchored to the right edge
+        _btnRawData.Location = new Point(right - _btnRawData.Width, _btnRawData.Location.Y);
+        _btnCopyUrl.Location = new Point(right - _btnRawData.Width - _btnCopyUrl.Width - 8, _btnCopyUrl.Location.Y);
+        _btnPlay.Location = new Point(right - _btnRawData.Width - _btnCopyUrl.Width - _btnPlay.Width - 16, _btnPlay.Location.Y);
+        _cboStream.Width = Math.Max(180, _btnPlay.Left - _cboStream.Left - 10);
+    }
+
+    private string AccountText()
+    {
+        var expires = !string.IsNullOrWhiteSpace(_login.RemainingDays) ? $"{_login.RemainingDays} days left" : "expiry n/a";
+        var pay = _login.HasPay is "1" ? "paid" : _login.HasPay is "0" ? "free" : "";
+        return $"{_login.UserId}  ·  portal {_login.PortalCode}  ·  {expires}{(pay.Length > 0 ? "  ·  " + pay : "")}";
+    }
+
+    private void SetStatus(string text) => _lblStatus.Text = text;
+
+    /* ════════════════════════════ data loading ════════════════════════════ */
+
+    private bool _loading;
+
+    private async Task LoadAllAsync()
+    {
+        if (_loading) return;
+        _loading = true;
+        CancelDetailWork();
+        _currentChannel = null;
+        _currentAsset = null;
+        _currentVod = null;
+        _currentCandidates.Clear();
+        try
+        {
+            SetStatus("Loading channel list (v6/getLiveData) …");
+            var live = await _client.GetLiveDataAsync(_dataVersion, _expireTimeStr);
+            if (live?.ChannelList is { Count: > 0 } channels)
+            {
+                _channels = channels;
+                _dataVersion = live.DataVersion ?? _dataVersion;
+                _expireTimeStr = live.ExpireTimeStr ?? _expireTimeStr;
+                ApplyLiveFilter();
+            }
+
+            SetStatus("Loading home catalogue (getHome) …");
+            var home = await _client.GetHomeAsync();
+            _homeSections = home?.RecommendList ?? new List<HomeSection>();
+            BuildTree();
+
+            await LoadCdnAsync();
+
+            SetStatus($"Ready — {_channels.Count} channels, {_homeSections.Count} home sections, {_slb?.CdnList?.Count ?? 0} CDN entries.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Loading failed.");
+            MessageBox.Show(this, "Could not load the catalogue:\n\n" + ex.Message,
+                "Loading error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadCdnAsync()
+    {
+        SetStatus("Loading CDN list (v14/getSlbInfo) …");
+        try
+        {
+            _slb = await _client.GetSlbInfoAsync();
+            SetStatus($"CDN list loaded: {_slb?.CdnList?.Count ?? 0} entries.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("CDN list failed: " + ex.Message);
+        }
+    }
+
+    private void BuildTree()
+    {
+        _treeColumns.BeginUpdate();
+        _treeColumns.Nodes.Clear();
+        foreach (var section in _homeSections)
+        {
+            var node = new TreeNode(section.Name ?? section.Code ?? "section") { Tag = section };
+            node.Nodes.Add(new TreeNode("…")); // lazy-expansion placeholder
+            _treeColumns.Nodes.Add(node);
+        }
+        _treeColumns.EndUpdate();
+        if (_treeColumns.Nodes.Count > 0) _treeColumns.SelectedNode = _treeColumns.Nodes[0];
+    }
+
+    private async Task ExpandColumnNodeAsync(TreeNode node)
+    {
+        // only HomeSection nodes are lazily expandable (children = v3/getColumnContents)
+        if (node.Tag is not HomeSection section || node.Nodes.Count != 1 || node.Nodes[0].Text != "…") return;
+        try
+        {
+            var data = section.ColumnId is { } id
+                ? await _client.GetColumnContentsAsync(id)
+                : null;
+            var children = data?.ChildColumnList;
+            node.Nodes.Clear();
+            if (children is not { Count: > 0 }) return;
+            foreach (var child in children)
+            {
+                var childNode = new TreeNode(child.Name ?? child.Code ?? "column") { Tag = child };
+                node.Nodes.Add(childNode);
+            }
+        }
+        catch (Exception ex)
+        {
+            node.Nodes.Clear();
+            SetStatus("Could not expand column: " + ex.Message);
+        }
+    }
+
+    /* ════════════════════════════ filters ════════════════════════════ */
+
+    private void ApplyLiveFilter()
+    {
+        var q = _txtLiveFilter.Text.Trim();
+        IEnumerable<Channel> src = _channels;
+        if (q.Length > 0)
+            src = src.Where(c => Contains(c.Name, q) || Contains(c.Alias, q) || Contains(c.KeyWords, q) || Contains(c.ChannelCode, q));
+        var ordered = src.OrderBy(c => c.ChannelNumber).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+        _lvChannels.BeginUpdate();
+        _lvChannels.Items.Clear();
+        foreach (var c in ordered)
+        {
+            var item = new ListViewItem(c.ChannelNumber > 0 ? c.ChannelNumber.ToString() : "") { Tag = c };
+            item.SubItems.Add(c.Name ?? "");
+            item.SubItems.Add(c.Quality ?? "");
+            item.SubItems.Add(c.SupportVideoType ?? "");
+            item.SubItems.Add(c.Tags ?? "");
+            item.ToolTipText = c.Name;
+            _lvChannels.Items.Add(item);
+        }
+        _lvChannels.EndUpdate();
+        _lblLiveCount.Text = $"{ordered.Count} / {_channels.Count}";
+    }
+
+    private void ApplyAssetFilter()
+    {
+        var q = _txtVodFilter.Text.Trim();
+        IEnumerable<AssetItem> src = _currentAssets;
+        if (q.Length > 0) src = src.Where(a => Contains(a.Name, q) || Contains(a.Alias, q) || Contains(a.Tags, q));
+        var list = src.ToList();
+        _lvAssets.BeginUpdate();
+        _lvAssets.Items.Clear();
+        foreach (var a in list) _lvAssets.Items.Add(AssetItemToListItem(a));
+        _lvAssets.EndUpdate();
+        _lblVodCount.Text = $"{list.Count} / {_currentAssets.Count}";
+    }
+
+    private static ListViewItem AssetItemToListItem(AssetItem a)
+    {
+        var item = new ListViewItem(a.Name ?? "") { Tag = a };
+        item.SubItems.Add(TypeLabel(a));
+        item.SubItems.Add(a.Score > 0 ? a.Score.ToString("0.#") : "");
+        item.SubItems.Add(a.VolumnCount > 0 ? a.VolumnCount.ToString() : "");
+        item.SubItems.Add(a.UpdateCount > 0 ? "+" + a.UpdateCount : "");
+        item.ToolTipText = a.Name;
+        return item;
+    }
+
+    internal static string TypeLabel(AssetItem a)
+    {
+        var t = (a.ProgramType ?? a.ContentType ?? "").ToLowerInvariant();
+        if (t.Contains("series") || t.Contains("episode")) return "series";
+        if (t.Contains("movie") || t.Contains("film")) return "movie";
+        return t.Length > 0 ? t : "item";
+    }
+
+    private static bool Contains(string? text, string q) =>
+        text?.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private List<AssetItem> SearchResultsOf()
+    {
+        var list = new List<AssetItem>();
+        foreach (ListViewItem item in _lvSearch.Items)
+            if (item.Tag is AssetItem a) list.Add(a);
+        return list;
+    }
+
+    /* ════════════════════════════ heartbeat ════════════════════════════ */
+
+    private async Task HeartbeatTickAsync()
+    {
+        if (!Disposing && !IsDisposed && _session.HasSession)
+        {
+            var ok = await _client.HeartbeatAsync();
+            if (IsDisposed) return;
+            _lblHeartbeat.Text = ok
+                ? $"token refreshed {DateTime.Now:HH:mm}"
+                : "token expired — session may be dropped";
+        }
+    }
+
+    /* ════════════════════════════ settings dialog ════════════════════════════ */
+
+    private void EditTemplates()
+    {
+        using var dlg = new Form
+        {
+            Text = "Stream URL templates",
+            Font = Font,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(620, 260),
+        };
+        var lblHelp = new Label
+        {
+            Text = "Placeholders: {main_addr} {spared_addr} {playCode} {license} {token} {gslb_params} {cdn_id} {tag} {ext}",
+            Location = new Point(12, 12),
+            AutoSize = true,
+        };
+        var lblLive = new Label { Text = "Live channels:", Location = new Point(12, 40), AutoSize = true };
+        var txtLive = new TextBox { Location = new Point(12, 60), Width = 590, Text = _settings.LiveUrlTemplate };
+        var lblVod = new Label { Text = "Movies / series:", Location = new Point(12, 92), AutoSize = true };
+        var txtVod = new TextBox { Location = new Point(12, 112), Width = 590, Text = _settings.VodUrlTemplate };
+        var lblNote = new Label
+        {
+            Text = "The original app assembles the final URL inside its native P2P-CDN SDK; these templates define how this client builds candidate URLs for VLC. Tune them once against your provider (see README / API reference).",
+            Location = new Point(12, 144),
+            Size = new Size(590, 44),
+            ForeColor = SystemColors.GrayText,
+        };
+        var btnOk = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(430, 200), Width = 90 };
+        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(526, 200), Width = 76 };
+        dlg.Controls.AddRange(new Control[] { lblHelp, lblLive, txtLive, lblVod, txtVod, lblNote, btnOk, btnCancel });
+        dlg.AcceptButton = btnOk;
+        dlg.CancelButton = btnCancel;
+
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            _settings.LiveUrlTemplate = txtLive.Text.Trim();
+            _settings.VodUrlTemplate = txtVod.Text.Trim();
+            _settings.Save();
+            SetStatus("URL templates saved.");
+        }
+    }
+}

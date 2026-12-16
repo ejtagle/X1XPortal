@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>X1XPortalClient</AssemblyName>
+    <RootNamespace>X1XPortalClient</RootNamespace>
+    <Version>1.0.0</Version>
+    <Product>X1X Portal Client</Product>
+    <Description>Windows client for the Xuper (X1X) portalCore IPTV system - catalogue browsing, EPG and VLC playback.</Description>
+  </PropertyGroup>
+
+</Project>
