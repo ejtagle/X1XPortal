@@ -517,7 +517,7 @@ public sealed partial class MainForm
 
                     var proxyUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
                     var subtitlePath = DownloadSubtitleIfNeeded();
-                    PlayerLauncher.Play(player, proxyUrl, subtitlePath, null, _settings);
+                    PlayerLauncher.Play(player, proxyUrl, subtitlePath, null, _settings, isLive: true);
                     SetStatus("Playing live via DoH proxy: " + proxyUrl);
                     return;
                 }

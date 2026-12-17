@@ -106,9 +106,13 @@ public sealed class HlsManifest
                 var s = lines[i] ?? "";
                 if (s.Length > 0 && s[0] != '#')
                 {
-                    if (!occ.ContainsKey(s)) occ[s] = 0;
-                    occ[s]++;
-                    segKeys.Add(occ[s] > 1 ? $"{s}#{occ[s]}" : s);
+                    // Key on the upstream URL *without its query string*: signed/rotating tokens
+                    // would otherwise make every segment look new on each refresh, making
+                    // MEDIA-SEQUENCE jump by a full window and stalling the player.
+                    var key = SegmentKey(s);
+                    if (!occ.ContainsKey(key)) occ[key] = 0;
+                    occ[key]++;
+                    segKeys.Add(occ[key] > 1 ? $"{key}#{occ[key]}" : key);
                 }
                 if (s.StartsWith("#EXT-X-MEDIA-SEQUENCE:")) msLineAt = i;
             }
@@ -134,6 +138,19 @@ public sealed class HlsManifest
             }
         }
         return string.Join("\n", lines);
+    }
+
+    /// <summary>Stable identity of a rewritten segment line: decoded upstream URL minus query/fragment.</summary>
+    private static string SegmentKey(string line)
+    {
+        try
+        {
+            var slash = line.LastIndexOf('/');
+            var url = FromBase64Url(slash >= 0 ? line[(slash + 1)..] : line);
+            var q = url.IndexOfAny(new[] { '?', '#' });
+            return q >= 0 ? url[..q] : url;
+        }
+        catch { return line; }
     }
 
     private static string HlsChildUrl(string token, string baseUrl, string originalUrl, string relUrl)

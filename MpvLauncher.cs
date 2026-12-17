@@ -87,7 +87,7 @@ public static class MpvLauncher
 		return ofd.FileName;
 	}
 
-	public static void Play(string mpvPath, string url, string? subtitleFile, string? audioLanguage = null)
+	public static void Play(string mpvPath, string url, string? subtitleFile, string? audioLanguage = null, bool isLive = false)
 	{
 		var logPath = Path.Combine(AppContext.BaseDirectory, "mpv-launch.log");
 		var stderrPath = Path.Combine(AppContext.BaseDirectory, "mpv-stderr.log");
@@ -107,6 +107,20 @@ public static class MpvLauncher
 			psi.ArgumentList.Add($"--alang={NormalizeLanguage(audioLanguage)}");
 		psi.ArgumentList.Add("--force-window=yes");
 		psi.ArgumentList.Add("--keep-open=no");
+		// Keep terminal output minimal (no per-frame status line flooding the redirected pipes).
+		psi.ArgumentList.Add("--msg-level=all=warn");
+		// Never sit forever on a dead network read.
+		psi.ArgumentList.Add("--network-timeout=20");
+		psi.ArgumentList.Add("--cache=yes");
+		if (isLive)
+		{
+			// Live TV: reconnect automatically when the relay/CDN drops the connection or
+			// stalls, and keep a few seconds of readahead to ride out hiccups.
+			psi.ArgumentList.Add("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
+			psi.ArgumentList.Add("--cache-secs=20");
+			psi.ArgumentList.Add("--demuxer-readahead-secs=20");
+			psi.ArgumentList.Add("--demuxer-max-bytes=64MiB");
+		}
 		psi.ArgumentList.Add(url);
 	
 		try
@@ -119,16 +133,27 @@ public static class MpvLauncher
 			File.AppendAllText(logPath,
 				$"{DateTime.Now:o} started pid={p.Id} exe={mpvPath}\nargv={argv}\n");
 	
-			// Pipe mpv's stderr to a file so we can see why it can't play
+			// Both redirected pipes MUST be drained for the life of the process: if mpv fills the
+			// ~64 KB pipe buffer (stdout was never read) its write blocks and playback freezes.
+			var pid = p.Id;
 			_ = Task.Run(async () =>
 			{
 				try
 				{
-					using var sw = new StreamWriter(stderrPath, append: true) { AutoFlush = true };
-					sw.WriteLine($"--- {DateTime.Now:o} pid={p.Id} ---");
+					using var sw = new StreamWriter(new FileStream(stderrPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
+					sw.WriteLine($"--- {DateTime.Now:o} pid={pid} ---");
 					string? line;
 					while ((line = await p.StandardError.ReadLineAsync().ConfigureAwait(false)) is not null)
-						sw.WriteLine(line);
+						lock (sw) sw.WriteLine(line);
+				}
+				catch { }
+			});
+			_ = Task.Run(async () =>
+			{
+				try
+				{
+					var buf = new char[4096];
+					while (await p.StandardOutput.ReadAsync(buf, 0, buf.Length).ConfigureAwait(false) > 0) { }
 				}
 				catch { }
 			});

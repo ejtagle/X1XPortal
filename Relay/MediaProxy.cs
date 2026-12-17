@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
@@ -46,6 +47,13 @@ public sealed class MediaProxy : IAsyncDisposable
     private readonly ConcurrentDictionary<string, StreamState> _tokens = new();
     private readonly ConcurrentQueue<string> _tokenOrder = new();
     private readonly ConcurrentDictionary<string, string> _subtitles = new();
+    // One HlsManifest per (token, playlist path). A shared instance mixed the sequence
+    // numbering of different renditions (video / audio / variants) and corrupted live playlists.
+    private readonly ConcurrentDictionary<string, HlsManifest> _hlsStates = new();
+
+    /// <summary>If upstream sends no bytes for this long mid-body, drop the connection so the
+    /// player reconnects instead of hanging forever on a dead live stream.</summary>
+    private static readonly TimeSpan BodyIdleTimeout = TimeSpan.FromSeconds(20);
     private readonly HttpClient _http;
     private Task? _loop;
     private volatile string? _activeToken;
@@ -67,6 +75,10 @@ public sealed class MediaProxy : IAsyncDisposable
         {
             AutomaticDecompression = DecompressionMethods.All,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            // Drop idle keep-alive connections before the CDN does, otherwise the next
+            // segment/playlist request lands on a half-closed socket and stalls.
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(10),
+            ConnectTimeout = TimeSpan.FromSeconds(10),
             ConnectCallback = async (ctx, ct) =>
             {
                 var host = ctx.DnsEndPoint.Host;
@@ -82,7 +94,7 @@ public sealed class MediaProxy : IAsyncDisposable
             },
         };
         handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
+        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
 
         Log($"ctor port={Port}");
     }
@@ -113,7 +125,12 @@ public sealed class MediaProxy : IAsyncDisposable
         _tokens[token] = state;
         _tokenOrder.Enqueue(token);
         while (_tokenOrder.Count > 6)
-            if (_tokenOrder.TryDequeue(out var old)) _tokens.TryRemove(old, out _);
+            if (_tokenOrder.TryDequeue(out var old))
+            {
+                _tokens.TryRemove(old, out _);
+                foreach (var k in _hlsStates.Keys)
+                    if (k.StartsWith(old + "|", StringComparison.Ordinal)) _hlsStates.TryRemove(k, out _);
+            }
 
         Log($"ADD {token} url={url}");
         return token;
@@ -175,7 +192,10 @@ public sealed class MediaProxy : IAsyncDisposable
                 {
                     Url = childUrl,
                     Headers = parent.Headers,
-                    BackupUrls = parent.BackupUrls,
+                    // Segments / variant playlists must never fail over to a backup *playlist*
+                    // URL: that returned an m3u8 in place of a .ts segment and froze playback.
+                    BackupUrls = new List<(string, Dictionary<string, string>?)>(),
+                    ResolvedIp = "",
                     IsLive = parent.IsLive,
                     Is247 = parent.Is247,
                     HlsState = parent.HlsState,
@@ -260,9 +280,15 @@ public sealed class MediaProxy : IAsyncDisposable
             if (isHls)
             {
                 var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                var manifest = state.HlsState ?? new HlsManifest();
-                var rewritten = manifest.Rewrite(raw, token, BaseUrl, state.Url, state.IsLive, state.Is247);
+                // Resolve relative URIs against the URL we actually ended up at (after redirects).
+                var finalUri = resp.RequestMessage?.RequestUri ?? uri;
+                var stateKey = token + "|" + finalUri.GetLeftPart(UriPartial.Path);
+                var manifest = _hlsStates.GetOrAdd(stateKey, _ => new HlsManifest());
+                string rewritten;
+                lock (manifest)
+                    rewritten = manifest.Rewrite(raw, token, BaseUrl, finalUri.ToString(), state.IsLive, state.Is247);
                 headersStarted = true;
+                ctx.Response.Headers["Cache-Control"] = "no-cache, no-store";
                 await WriteText(ctx.Response, status, rewritten, "application/vnd.apple.mpegurl").ConfigureAwait(false);
                 return;
             }
@@ -275,11 +301,13 @@ public sealed class MediaProxy : IAsyncDisposable
             if (resp.Content.Headers.ContentRange is { } cr)
                 ctx.Response.Headers["Content-Range"] = cr.ToString();
             ctx.Response.Headers["Access-Control-Allow-Origin"] = "*";
-            await resp.Content.CopyToAsync(ctx.Response.OutputStream, ct).ConfigureAwait(false);
+            await using (var upstream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                await CopyWithIdleTimeoutAsync(upstream, ctx.Response.OutputStream, BodyIdleTimeout, ct).ConfigureAwait(false);
             ctx.Response.Close();
         }
         catch (Exception ex)
         {
+            Log($"FORWARD EXC (headersStarted={headersStarted}) {ex.GetType().Name}: {ex.Message} url={state.Url}");
             if (!headersStarted)
             {
                 await RetryAsync(ctx, state, token, ex, ct).ConfigureAwait(false);
@@ -355,6 +383,7 @@ public sealed class MediaProxy : IAsyncDisposable
               ?? throw new HttpRequestException($"cannot resolve {host}");
         var port = uri.Port;
 
+        var headersSent = false;
         var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
@@ -395,15 +424,46 @@ public sealed class MediaProxy : IAsyncDisposable
                 else if (k == "content-range") contentRange = v;
             }
 
+            headersSent = true;
             ctx.Response.StatusCode = statusCode;
             ctx.Response.ContentType = contentType ?? "video/mp2t";
             if (contentLength is long len) ctx.Response.ContentLength64 = len;
             if (contentRange is not null) ctx.Response.Headers["Content-Range"] = contentRange;
             ctx.Response.Headers["Access-Control-Allow-Origin"] = "*";
-            await reader.BaseStream.CopyToAsync(ctx.Response.OutputStream, ct).ConfigureAwait(false);
+            await CopyWithIdleTimeoutAsync(reader.BaseStream, ctx.Response.OutputStream, BodyIdleTimeout, ct).ConfigureAwait(false);
             ctx.Response.Close();
         }
-        catch (Exception ex) { await RetryAsync(ctx, state, token, ex, ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            // Once headers went out we can't retry on this response; abort so the player reconnects.
+            if (headersSent) { try { ctx.Response.Abort(); } catch { } }
+            else await RetryAsync(ctx, state, token, ex, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Copies src→dst, flushing every chunk (live data must not sit in a buffer) and
+    /// failing with TimeoutException if the source delivers nothing for <paramref name="idle"/>.</summary>
+    private static async Task CopyWithIdleTimeoutAsync(Stream src, Stream dst, TimeSpan idle, CancellationToken ct)
+    {
+        var buf = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            while (true)
+            {
+                int n;
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    cts.CancelAfter(idle);
+                    try { n = await src.ReadAsync(buf.AsMemory(), cts.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    { throw new TimeoutException($"upstream stalled for {idle.TotalSeconds:0}s"); }
+                }
+                if (n == 0) break;
+                await dst.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
+                await dst.FlushAsync(ct).ConfigureAwait(false);
+            }
+        }
+        finally { ArrayPool<byte>.Shared.Return(buf); }
     }
 
     private static bool IsCacheFlyHost(string hostname, string? ip)
