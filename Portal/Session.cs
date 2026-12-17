@@ -1,10 +1,6 @@
 namespace X1XPortalClient.Portal;
 
-/// <summary>
-/// In-memory session (cc.m0): userId / userToken / portalCode ride inside every
-/// encrypted request body — there is no Authorization header. The token is
-/// rotated by the heartbeat.
-/// </summary>
+/// <summary>Session state. userId/userToken/portalCode ride in every request body.</summary>
 public sealed class Session
 {
     private readonly object _gate = new();
@@ -12,10 +8,18 @@ public sealed class Session
     public string UserId { get; private set; } = "";
     public string UserToken { get; private set; } = "";
     public string PortalCode { get; private set; } = "";
+    public string Sn { get; set; } = "";
 
-    /// <summary>Server-assigned accountType — persisted by the original app ("account_type") and replayed at login.</summary>
+    /// <summary>True when the current session came from a pooled seed (seed rescue).</summary>
+    public bool IsSeed { get; set; }
+
+    /// <summary>The seed currently in use (only when IsSeed is true).</summary>
+    public SeedEntry? CurrentSeed { get; set; }
+
+    /// <summary>True when the current session came from the shared-account login.</summary>
+    public bool IsShared { get; set; }
+
     public string AccountType { get; set; } = "";
-
     public int HeartbeatSeconds { get; set; } = 300;
     public long TokenExpiresAtUnix { get; private set; }
 
@@ -56,6 +60,10 @@ public sealed class Session
             UserId = "";
             UserToken = "";
             PortalCode = "";
+            Sn = "";
+            IsSeed = false;
+            CurrentSeed = null;
+            IsShared = false;
             TokenExpiresAtUnix = 0;
         }
     }

@@ -3,7 +3,7 @@ using X1XPortalClient.Portal;
 namespace X1XPortalClient.UI;
 
 /// <summary>
-/// Main catalogue browser: Live TV / Movies && Series / Search tabs above a shared
+/// Main catalogue browser: Live TV / Movies & Series / Search tabs above a shared
 /// details panel with poster, info, quality-audio-subtitle selectors and VLC playback.
 /// </summary>
 public sealed partial class MainForm : Form
@@ -45,6 +45,7 @@ public sealed partial class MainForm : Form
     private Button _btnPlay = null!, _btnCopyUrl = null!, _btnRawData = null!;
     private TextBox _txtInfo = null!;
     private Panel _details = null!;
+    private TableLayoutPanel _detailsGrid = null!;
 
     private ToolStripStatusLabel _lblStatus = null!, _lblHeartbeat = null!;
 
@@ -131,7 +132,7 @@ public sealed partial class MainForm : Form
         var lblLiveFilter = new Label { Text = "Filter:", Location = new Point(10, 8), AutoSize = true };
         _lblLiveCount = new Label { Location = new Point(390, 8), AutoSize = true, ForeColor = SystemColors.GrayText };
         liveTop.Controls.AddRange(new Control[] { lblLiveFilter, _txtLiveFilter, _lblLiveCount });
-        _lvChannels = MakeListView(("No.", 45), ("Channel", 250), ("Quality", 70), ("Format", 70), ("Tags", 180));
+        _lvChannels = MakeListView(("No.", 45), ("Category", 140), ("Channel", 250), ("Quality", 70), ("Format", 70), ("Tags", 180));
         _lvChannels.Dock = DockStyle.Fill;
         livePage.Controls.Add(_lvChannels);
         livePage.Controls.Add(liveTop);
@@ -196,60 +197,109 @@ public sealed partial class MainForm : Form
             SizeMode = PictureBoxSizeMode.Zoom,
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = SystemColors.ControlLightLight,
+            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left,
         };
         _lblTitle = new Label
         {
-            Location = new Point(172, 10),
-            Size = new Size(700, 26),
+            Text = "Nothing selected",
             Font = new Font("Segoe UI", 12f, FontStyle.Bold),
             AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(0),
         };
 
-        _cboEpisode = MakeCombo(72, 40, 300);
-        _cboQuality = MakeCombo(390, 40, 130);
-        _cboAudio = MakeCombo(536, 40, 170);
-        _cboSubtitle = MakeCombo(72, 78, 170);
-        _cboStream = MakeCombo(258, 78, 330);
-        var rowLabels = new (string Text, int X, int Y)[]
-        {
-            ("Episode:", 10, 47), ("Quality:", 340, 47), ("Audio:", 500, 47),
-            ("Subtitles:", 10, 85), ("Stream:", 196, 85),
-        };
-        var comboLabels = rowLabels.Select(r => new Label
-        {
-            Text = r.Text,
-            Location = new Point(r.X, r.Y),
-            AutoSize = true,
-            ForeColor = SystemColors.GrayText,
-        }).ToArray();
+        var lblEpisode   = MakeDetailLabel("Episode:");
+        var lblQuality   = MakeDetailLabel("Quality:");
+        var lblAudio     = MakeDetailLabel("Audio:");
+        var lblSubtitles = MakeDetailLabel("Subtitles:");
+        var lblStream    = MakeDetailLabel("Stream:");
+
+        _cboEpisode  = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
+        _cboQuality  = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
+        _cboAudio    = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+        _cboSubtitle = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
+        _cboStream   = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
 
         _btnPlay = new Button
         {
             Text = "▶  Play in VLC",
-            Location = new Point(540, 74),
             Size = new Size(120, 28),
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Margin = new Padding(0, 4, 8, 4),
         };
-        _btnCopyUrl = new Button { Text = "Copy URL", Location = new Point(666, 74), Size = new Size(90, 28) };
-        _btnRawData = new Button { Text = "Playback data…", Location = new Point(762, 74), Size = new Size(110, 28) };
+        _btnCopyUrl = new Button { Text = "Copy URL", Size = new Size(90, 28), Margin = new Padding(0, 4, 8, 4) };
+        _btnRawData = new Button { Text = "Playback data…", Size = new Size(110, 28), Margin = new Padding(0, 4, 0, 4) };
 
         _txtInfo = new TextBox
         {
-            Location = new Point(172, 108),
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
             BackColor = SystemColors.Window,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 6, 0, 0),
         };
 
-        _details.Controls.AddRange(new Control[]
+        _detailsGrid = new TableLayoutPanel
         {
-            _pic, _lblTitle,
-            _cboEpisode, _cboQuality, _cboAudio, _cboSubtitle, _cboStream,
-            _btnPlay, _btnCopyUrl, _btnRawData, _txtInfo,
-        });
-        _details.Controls.AddRange(comboLabels);
-        _details.Resize += (_, _) => LayoutDetails();
+            Location = new Point(172, 8),
+            Size = new Size(Math.Max(300, _details.ClientSize.Width - 182),
+                            Math.Max(120, _details.ClientSize.Height - 16)),
+            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+            ColumnCount = 6,
+            RowCount = 5,
+            Padding = new Padding(0),
+        };
+        _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
+        _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
+        _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
+
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 28f));   // title
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));   // episode / quality / audio
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));   // subtitles / stream
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));   // buttons
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // info box
+
+        _detailsGrid.Controls.Add(_lblTitle, 0, 0);
+        _detailsGrid.SetColumnSpan(_lblTitle, 6);
+
+        _detailsGrid.Controls.Add(lblEpisode, 0, 1);
+        _detailsGrid.Controls.Add(_cboEpisode, 1, 1);
+        _detailsGrid.Controls.Add(lblQuality, 2, 1);
+        _detailsGrid.Controls.Add(_cboQuality, 3, 1);
+        _detailsGrid.Controls.Add(lblAudio, 4, 1);
+        _detailsGrid.Controls.Add(_cboAudio, 5, 1);
+
+        _detailsGrid.Controls.Add(lblSubtitles, 0, 2);
+        _detailsGrid.Controls.Add(_cboSubtitle, 1, 2);
+        _detailsGrid.Controls.Add(lblStream, 2, 2);
+        _detailsGrid.Controls.Add(_cboStream, 3, 2);
+        _detailsGrid.SetColumnSpan(_cboStream, 3);
+
+        // Buttons row (FlowLayoutPanel so they stay tidy and never overlap combos)
+        var btnPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
+        btnPanel.Controls.Add(_btnPlay);
+        btnPanel.Controls.Add(_btnCopyUrl);
+        btnPanel.Controls.Add(_btnRawData);
+        _detailsGrid.Controls.Add(btnPanel, 0, 3);
+        _detailsGrid.SetColumnSpan(btnPanel, 6);
+
+        _detailsGrid.Controls.Add(_txtInfo, 0, 4);
+        _detailsGrid.SetColumnSpan(_txtInfo, 6);
+
+        _details.Controls.Add(_pic);
+        _details.Controls.Add(_detailsGrid);
 
         // ── status strip ──
         var status = new StatusStrip();
@@ -288,7 +338,7 @@ public sealed partial class MainForm : Form
                 await RunSearchAsync();
             }
         };
-        _btnPlay.Click += (_, _) => PlayCurrent();
+        _btnPlay.Click += async (_, _) => await PlayCurrentAsync();
         _btnCopyUrl.Click += (_, _) => CopyCurrentUrl();
         _btnRawData.Click += (_, _) => ShowPlaybackData();
         _cboEpisode.SelectedIndexChanged += (_, _) => OnEpisodeChanged();
@@ -300,12 +350,19 @@ public sealed partial class MainForm : Form
         _heartbeatTimer.Tick += async (_, _) => await HeartbeatTickAsync();
         _heartbeatTimer.Start();
         _ = HeartbeatTickAsync();
-
-        LayoutDetails();
     }
 
     private TabControl _tabs = null!;
     private Label _lblLiveCount = null!, _lblVodCount = null!, _lblSearchHint = null!;
+
+    private static Label MakeDetailLabel(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Anchor = AnchorStyles.Left,
+        ForeColor = SystemColors.GrayText,
+        Margin = new Padding(0, 6, 6, 0),
+    };
 
     private static ListView MakeListView(params (string Name, int Width)[] columns)
     {
@@ -319,30 +376,6 @@ public sealed partial class MainForm : Form
         };
         foreach (var (name, width) in columns) lv.Columns.Add(name, width);
         return lv;
-    }
-
-    private static ComboBox MakeCombo(int x, int y, int width)
-    {
-        return new ComboBox
-        {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Location = new Point(x, y - 3),
-            Size = new Size(width, 23),
-        };
-    }
-
-    private void LayoutDetails()
-    {
-        var right = _details.ClientSize.Width - 10;
-        var w = Math.Max(240, right - 172);
-        _lblTitle.Width = w;
-        _txtInfo.Width = w;
-        _txtInfo.Height = Math.Max(60, _details.ClientSize.Height - _txtInfo.Top - 10);
-        // keep play buttons anchored to the right edge
-        _btnRawData.Location = new Point(right - _btnRawData.Width, _btnRawData.Location.Y);
-        _btnCopyUrl.Location = new Point(right - _btnRawData.Width - _btnCopyUrl.Width - 8, _btnCopyUrl.Location.Y);
-        _btnPlay.Location = new Point(right - _btnRawData.Width - _btnCopyUrl.Width - _btnPlay.Width - 16, _btnPlay.Location.Y);
-        _cboStream.Width = Math.Max(180, _btnPlay.Left - _cboStream.Left - 10);
     }
 
     private string AccountText()
@@ -460,20 +493,32 @@ public sealed partial class MainForm : Form
         var q = _txtLiveFilter.Text.Trim();
         IEnumerable<Channel> src = _channels;
         if (q.Length > 0)
-            src = src.Where(c => Contains(c.Name, q) || Contains(c.Alias, q) || Contains(c.KeyWords, q) || Contains(c.ChannelCode, q));
-        var ordered = src.OrderBy(c => c.ChannelNumber).ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            src = src.Where(c => Contains(c.Name, q) || Contains(c.Alias, q) || Contains(c.KeyWords, q)
+                              || Contains(c.ChannelCode, q) || Contains(c.Category, q));
+
+        // Sort by category, then by portal channel number (0 last), then by name
+        var ordered = src
+            .OrderBy(c => c.Category ?? "", StringComparer.OrdinalIgnoreCase)
+            .ThenBy(c => c.ChannelNumber > 0 ? c.ChannelNumber : int.MaxValue)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         _lvChannels.BeginUpdate();
         _lvChannels.Items.Clear();
+        var row = 1;
         foreach (var c in ordered)
         {
-            var item = new ListViewItem(c.ChannelNumber > 0 ? c.ChannelNumber.ToString() : "") { Tag = c };
+            // "No." is a sequential row index (unique); the portal's own channel
+            // number goes into the tooltip when present.
+            var item = new ListViewItem(row.ToString()) { Tag = c };
+            item.SubItems.Add(c.Category ?? "");
             item.SubItems.Add(c.Name ?? "");
             item.SubItems.Add(c.Quality ?? "");
             item.SubItems.Add(c.SupportVideoType ?? "");
             item.SubItems.Add(c.Tags ?? "");
-            item.ToolTipText = c.Name;
+            item.ToolTipText = c.ChannelNumber > 0 ? $"#{c.ChannelNumber}  {c.Name}" : c.Name;
             _lvChannels.Items.Add(item);
+            row++;
         }
         _lvChannels.EndUpdate();
         _lblLiveCount.Text = $"{ordered.Count} / {_channels.Count}";
@@ -506,7 +551,7 @@ public sealed partial class MainForm : Form
     internal static string TypeLabel(AssetItem a)
     {
         var t = (a.ProgramType ?? a.ContentType ?? "").ToLowerInvariant();
-        if (t.Contains("series") || t.Contains("episode")) return "series";
+        if (t.Contains("series") || t.Contains("episode") || t.Contains("teleplay")) return "series";
         if (t.Contains("movie") || t.Contains("film")) return "movie";
         return t.Length > 0 ? t : "item";
     }
@@ -526,6 +571,12 @@ public sealed partial class MainForm : Form
 
     private async Task HeartbeatTickAsync()
     {
+        // Anonymous sessions don't use v5/heartbeat — skip and just show status.
+        if (_client.Profile.Anonymous)
+        {
+            _lblHeartbeat.Text = "anonymous session";
+            return;
+        }
         if (!Disposing && !IsDisposed && _session.HasSession)
         {
             var ok = await _client.HeartbeatAsync();

@@ -1,6 +1,7 @@
 using System.Text;
 using X1XPortalClient.Crypto;
 using X1XPortalClient.Portal;
+using X1XPortalClient.Relay;
 
 namespace X1XPortalClient.UI;
 
@@ -12,8 +13,10 @@ public sealed partial class MainForm
         public override string ToString() => Text;
     }
 
+    private sealed record AudioOption(MediaSource Source, int TrackIndex, string Lang, string Label);
+
     private readonly Dictionary<TreeNode, ColumnState> _columnStates = new();
-    
+    private MediaProxy? _mediaProxy;
 
     private void CancelDetailWork()
     {
@@ -67,7 +70,7 @@ public sealed partial class MainForm
         if (c.LiveAddressList is { Count: > 0 })
             foreach (var la in c.LiveAddressList)
                 _cboQuality.Items.Add(new ComboItem<LiveAddress>(LiveQualityLabel(la), la));
-        if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0; // → OnQualityChanged fills candidates
+        if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0;
 
         var sb = new StringBuilder();
         sb.AppendLine($"Channel {c.ChannelNumber} — {c.Name}");
@@ -85,7 +88,7 @@ public sealed partial class MainForm
         Task<EpgData?> epg;
         try { epg = _client.GetProgramAsync(c.ChannelCode ?? ""); }
         catch { epg = Task.FromResult<EpgData?>(null); }
-        try { await Task.WhenAll(icon, epg); } catch { /* individual results inspected below */ }
+        try { await Task.WhenAll(icon, epg); } catch { }
         if (ct.IsCancellationRequested || IsDisposed) return;
 
         if (icon.Status == TaskStatus.RanToCompletion && icon.Result is { } img) _pic.Image = img;
@@ -137,14 +140,13 @@ public sealed partial class MainForm
         _txtInfo.Text = sb.ToString();
         SetStatus($"Selected: {asset.Name} — loading playback data …");
 
-        // Poster + full detail record (v4/getItemData) + playback data (v10/startPlayVOD)
         var poster = ImageLoader.LoadAsync(asset.BestPoster(), ct);
         var detail = SafeCall(() => _client.GetItemDataAsync(asset.ContentId ?? "", ct), ct);
-        var isSeries = TypeLabel(asset) == "series" || asset.VolumnCount > 0;
+        var isSeries = TypeLabel(asset) == "series" || asset.VolumnCount > 1;
         var play = SafeCall(() => isSeries
             ? _client.StartPlayVodAsync(asset.ContentId ?? "", asset.ContentId ?? "")
             : _client.StartPlayVodAsync(asset.ContentId ?? ""), ct);
-        try { await Task.WhenAll(poster, detail, play); } catch { /* individual results inspected below */ }
+        try { await Task.WhenAll(poster, detail, play); } catch { }
         if (ct.IsCancellationRequested || IsDisposed) return;
 
         if (poster.Status == TaskStatus.RanToCompletion && poster.Result is { } img) _pic.Image = img;
@@ -164,7 +166,7 @@ public sealed partial class MainForm
                 foreach (var ep in vod.EpisodeList.OrderBy(e => e.EpisodeNumber))
                     _cboEpisode.Items.Add(new ComboItem<VodEpisode>(
                         vod.EpisodeList.Count > 1 ? $"Episode {ep.EpisodeNumber}" : (vod.Name ?? "Play"), ep));
-                _cboEpisode.SelectedIndex = 0; // → OnEpisodeChanged
+                _cboEpisode.SelectedIndex = 0;
             }
             else if (!string.IsNullOrWhiteSpace(vod.Name))
             {
@@ -199,18 +201,9 @@ public sealed partial class MainForm
 
     private static async Task<T?> SafeCall<T>(Func<Task<T?>> call, CancellationToken ct) where T : class
     {
-        try
-        {
-            return await call().ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            return null;
-        }
-        catch
-        {
-            return null;
-        }
+        try { return await call().ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; }
+        catch { return null; }
     }
 
     /* ════════════════════════════ combo cascade ════════════════════════════ */
@@ -228,7 +221,7 @@ public sealed partial class MainForm
 
         foreach (var g in ep.Value.TotalMovieList ?? new List<QualityGroup>())
             _cboQuality.Items.Add(new ComboItem<QualityGroup>(VodQualityLabel(g), g));
-        if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0; // → OnQualityChanged
+        if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0;
 
         if (ep.Value.SubtitleList is { Count: > 0 })
         {
@@ -248,11 +241,30 @@ public sealed partial class MainForm
         return audioCount > 1 ? $"{q} · {audioCount} audio tracks" : q;
     }
 
+    private static string FriendlyAudioName(string lang)
+    {
+        var l = lang.Trim().ToLowerInvariant();
+        if (l is "spa" or "es" or "esp" or "español" or "spanish") return "Spanish (spa)";
+        if (l is "eng" or "en" or "ing" or "inglés" or "ingles" or "english") return "English (eng)";
+        if (l is "por" or "pt" or "bra" or "portugués" or "portugues" or "portuguese") return "Portuguese (por)";
+        if (l is "lat" or "latino" or "es-lat") return "Spanish Latino (spa)";
+        return lang;
+    }
+
     private void OnQualityChanged()
     {
         // Live channels: quality combo holds LiveAddress items directly.
         if (_currentChannel is { } ch && _cboQuality.SelectedItem is ComboItem<LiveAddress> la)
         {
+            if (_client.Profile.Anonymous)
+            {
+                _cboStream.Items.Clear();
+                _cboStream.Items.Add(new ComboItem<Candidate>(
+                    "Live stream (resolved on Play)",
+                    new Candidate("anonymous-live", "", "")));
+                if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
+                return;
+            }
             var source = new PlaySource(
                 ch.Name ?? "live",
                 la.Value.PlayCode ?? "",
@@ -264,7 +276,8 @@ public sealed partial class MainForm
             return;
         }
 
-        // VOD: quality holds QualityGroup items; audio combo is filled from its movieList.
+        // VOD: quality holds QualityGroup items; audio combo is filled from its movieList,
+        // splitting comma/slash-separated audioInfo into one selectable item per language.
         if (_cboQuality.SelectedItem is ComboItem<QualityGroup> group)
         {
             _cboAudio.Items.Clear();
@@ -272,19 +285,44 @@ public sealed partial class MainForm
             _currentCandidates.Clear();
             foreach (var m in group.Value.MovieList ?? new List<MediaSource>())
             {
-                var label = string.IsNullOrWhiteSpace(m.AudioInfo) || m.AudioInfo == "unkown"
-                    ? "default audio"
-                    : m.AudioInfo;
-                _cboAudio.Items.Add(new ComboItem<MediaSource>(label, m));
+                var raw = (m.AudioInfo ?? "").Trim();
+                if (string.IsNullOrEmpty(raw) || raw.Equals("unkown", StringComparison.OrdinalIgnoreCase))
+                {
+                    var opt = new AudioOption(m, 0, "", "default audio");
+                    _cboAudio.Items.Add(new ComboItem<AudioOption>("default audio", opt));
+                    continue;
+                }
+
+                var parts = raw.Split(new[] { ',', '/' }, StringSplitOptions.RemoveEmptyEntries)
+                               .Select(p => p.Trim())
+                               .Where(p => p.Length > 0)
+                               .ToList();
+                if (parts.Count == 0)
+                {
+                    var opt = new AudioOption(m, 0, "", "default audio");
+                    _cboAudio.Items.Add(new ComboItem<AudioOption>("default audio", opt));
+                }
+                else
+                {
+                    for (var idx = 0; idx < parts.Count; idx++)
+                    {
+                        var lang = parts[idx];
+                        var friendly = FriendlyAudioName(lang);
+                        var label = parts.Count > 1 ? $"{friendly} ({idx + 1}/{parts.Count})" : friendly;
+                        var opt = new AudioOption(m, idx, lang, label);
+                        _cboAudio.Items.Add(new ComboItem<AudioOption>(label, opt));
+                    }
+                }
             }
-            if (_cboAudio.Items.Count > 0) _cboAudio.SelectedIndex = 0; // → OnAudioChanged
+            if (_cboAudio.Items.Count > 0) _cboAudio.SelectedIndex = 0;
         }
     }
 
     private void OnAudioChanged()
     {
-        if (_cboAudio.SelectedItem is not ComboItem<MediaSource> media) return;
-        var license = media.Value.LicenseList is { Count: > 0 } ? media.Value.LicenseList[0] : null;
+        if (_cboAudio.SelectedItem is not ComboItem<AudioOption> opt) return;
+        var media = opt.Value.Source;
+        var license = media.LicenseList is { Count: > 0 } ? media.LicenseList[0] : null;
         if (license is null)
         {
             _cboStream.Items.Clear();
@@ -292,13 +330,24 @@ public sealed partial class MainForm
             _txtInfo.AppendText("\r\n(no license in movieList entry — cannot resolve a stream)");
             return;
         }
+
+        if (_client.Profile.Anonymous)
+        {
+            _cboStream.Items.Clear();
+            _cboStream.Items.Add(new ComboItem<Candidate>(
+                $"Track: Q{media.Quality} / {opt.Value.Label} (resolved on Play)",
+                new Candidate("anonymous", "", "")));
+            if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
+            return;
+        }
+
         var source = new PlaySource(
             _currentAsset?.Name ?? "vod",
-            media.Value.ContentId ?? "",
+            media.ContentId ?? "",
             license.License ?? "",
             license.Tag ?? "",
-            media.Value.Quality ?? "",
-            media.Value.VideoFormat ?? "");
+            media.Quality ?? "",
+            media.VideoFormat ?? "");
         FillCandidates(source, _settings.VodUrlTemplate);
     }
 
@@ -371,20 +420,12 @@ public sealed partial class MainForm
             var added = 0;
             foreach (var sec in data?.RecommendList ?? new List<HomeSection>())
                 foreach (var item in sec.AssetList ?? new List<AssetItem>())
-                {
-                    state.Items.Add(item);
-                    added++;
-                }
+                { state.Items.Add(item); added++; }
             _currentAssets = state.Items;
             ApplyAssetFilter();
-            SetStatus(added > 0
-                ? $"Column {state.Code}: +{added} items (page {state.Page})."
-                : $"Column {state.Code}: no more items.");
+            SetStatus(added > 0 ? $"Column {state.Code}: +{added} items (page {state.Page})." : $"Column {state.Code}: no more items.");
         }
-        catch (Exception ex)
-        {
-            SetStatus("Column load failed: " + ex.Message);
-        }
+        catch (Exception ex) { SetStatus("Column load failed: " + ex.Message); }
     }
 
     private async Task LoadMoreAsync()
@@ -408,7 +449,6 @@ public sealed partial class MainForm
                 foreach (var item in group.ItemList ?? new List<AssetItem>())
                 {
                     var lvi = AssetItemToListItem(item);
-                    // keep the group's programType visible
                     if (!string.IsNullOrWhiteSpace(group.ProgramType) && TypeLabel(item) != group.ProgramType.ToLowerInvariant())
                         lvi.SubItems[1].Text = group.ProgramType;
                     _lvSearch.Items.Add(lvi);
@@ -417,10 +457,7 @@ public sealed partial class MainForm
             _lvSearch.EndUpdate();
             SetStatus(total > 0 ? $"{total} result(s)." : "No results.");
         }
-        catch (Exception ex)
-        {
-            SetStatus("Search failed: " + ex.Message);
-        }
+        catch (Exception ex) { SetStatus("Search failed: " + ex.Message); }
     }
 
     /* ════════════════════════════ playback ════════════════════════════ */
@@ -429,6 +466,103 @@ public sealed partial class MainForm
     {
         if (_cboStream.SelectedItem is ComboItem<Candidate> c && !string.IsNullOrEmpty(c.Value.Url)) return c.Value;
         return _currentCandidates.Count > 0 ? _currentCandidates[0] : null;
+    }
+
+    private async Task PlayCurrentAsync()
+    {
+        // ── Anonymous + Live ──
+        if (_client.Profile.Anonymous && _currentChannel is { } ch && !string.IsNullOrEmpty(ch.ChannelCode))
+        {
+            try
+            {
+                SetStatus("Resolving live channel (anonymous) …");
+                var live = await _client.ResolveLiveAsync(ch.ChannelCode!).ConfigureAwait(false);
+                if (live is not null)
+                {
+                    var vlc = VlcLauncher.EnsureVlc(this, _settings);
+                    if (vlc is null) return;
+
+                    _mediaProxy ??= new MediaProxy();
+                    try { _mediaProxy.Start(); } catch { }
+
+                    var backups = live.BackupUrls
+                        .Select(u => (u, (Dictionary<string, string>?)null)).ToList();
+                    var token = _mediaProxy.Add(
+                        live.Url,
+                        new Dictionary<string, string>(live.Headers),
+                        0, "",
+                        backups,
+                        isLive: true,
+                        is247: IsLikely24x7(ch));
+
+                    var proxyUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
+                    VlcLauncher.Play(vlc, proxyUrl, DownloadSubtitleIfNeeded());
+                    SetStatus("Playing live via DoH proxy: " + proxyUrl);
+                    return;
+                }
+                SetStatus("Anonymous live resolve failed — falling back to URL templates.");
+            }
+            catch (Exception ex) { SetStatus("Anonymous live resolve error: " + ex.Message); }
+        }
+
+        // ── Anonymous + VOD ──
+        if (_client.Profile.Anonymous && _currentAsset is { } asset && !string.IsNullOrEmpty(asset.ContentId))
+        {
+            await PlayAnonymousVodAsync(asset);
+            return;
+        }
+
+        // ── Auth mode (or fallback) ──
+        PlayCurrent();
+    }
+
+    private async Task PlayAnonymousVodAsync(AssetItem asset)
+    {
+        try
+        {
+            SetStatus("Resolving VOD (anonymous) …");
+
+            var isSeries = TypeLabel(asset) == "series" || asset.VolumnCount > 1;
+            var seriesContentId = isSeries ? asset.ContentId ?? "" : "";
+            var contentId = asset.ContentId ?? "";
+
+            if (_cboEpisode.SelectedItem is ComboItem<VodEpisode> ep &&
+                !string.IsNullOrEmpty(ep.Value.ProgramContentId))
+                contentId = ep.Value.ProgramContentId!;
+
+            MediaSource? preferred = null;
+            string? selectedAudioLang = null;
+            if (_cboAudio.SelectedItem is ComboItem<AudioOption> opt)
+            {
+                preferred = opt.Value.Source;
+                selectedAudioLang = opt.Value.Lang;
+            }
+
+            var result = await _client.ResolveVodAnonymousAsync(contentId, seriesContentId, preferred)
+                .ConfigureAwait(false);
+
+            var vlc = VlcLauncher.EnsureVlc(this, _settings);
+            if (vlc is null) return;
+
+            _mediaProxy ??= new MediaProxy();
+            try { _mediaProxy.Start(); } catch { }
+
+            var headers = new Dictionary<string, string>(result.Headers);
+            var backups = result.BackupUrls.ToList();
+            var token = _mediaProxy.Add(result.Url, headers, 0, "", backups, isLive: false, is247: false);
+
+            var ext = result.Mime == "video/mp2t" ? "ts" : "mp4";
+            var proxyUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.{ext}";
+
+            VlcLauncher.Play(vlc, proxyUrl, DownloadSubtitleIfNeeded(), selectedAudioLang);
+            SetStatus("Playing VOD via DoH proxy: " + proxyUrl);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Anonymous VOD error: " + ex.Message);
+            MessageBox.Show(this, "VOD resolve failed:\n\n" + ex.Message,
+                "Playback", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void PlayCurrent()
@@ -443,7 +577,12 @@ public sealed partial class MainForm
         {
             var vlc = VlcLauncher.EnsureVlc(this, _settings);
             if (vlc is null) return;
-            VlcLauncher.Play(vlc, candidate.Url, DownloadSubtitleIfNeeded());
+
+            string? audioLang = null;
+            if (_cboAudio.SelectedItem is ComboItem<AudioOption> opt && !string.IsNullOrEmpty(opt.Value.Lang))
+                audioLang = opt.Value.Lang;
+
+            VlcLauncher.Play(vlc, candidate.Url, DownloadSubtitleIfNeeded(), audioLang);
             SetStatus("Launched in VLC: " + (candidate.Url.Length > 96 ? candidate.Url[..96] + "…" : candidate.Url));
         }
         catch (Exception ex)
@@ -461,8 +600,10 @@ public sealed partial class MainForm
             var file = track.Value.File?.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Url));
             if (file is null) return null;
 
-            var content = SubtitleHttp.DownloadString(file.Url!);
-            // Subtitle payloads may arrive as the same hex(3DES) wire format — try the subtitle key first.
+            var content = _client.Profile.Anonymous
+                ? SubtitleHttp.DownloadStringDoh(file.Url!)
+                : SubtitleHttp.DownloadString(file.Url!);
+
             if (content.Length > 32 && content.Length % 2 == 0 && content.All(Uri.IsHexDigit))
             {
                 try
@@ -470,35 +611,21 @@ public sealed partial class MainForm
                     var plain = PortalCrypto.Decrypt(content, PortalCrypto.SubtitleKey);
                     if (plain.Length > 0) content = plain;
                 }
-                catch { /* serve the raw bytes if it does not decrypt */ }
+                catch { }
             }
             var path = Path.Combine(Path.GetTempPath(), $"x1x_sub_{track.Value.Language ?? "track"}.srt");
             File.WriteAllText(path, content);
             return path;
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
     private void CopyCurrentUrl()
     {
         var candidate = SelectedCandidate();
-        if (candidate is null)
-        {
-            SetStatus("Nothing to copy.");
-            return;
-        }
-        try
-        {
-            Clipboard.SetText(candidate.Url);
-            SetStatus("Stream URL copied to clipboard.");
-        }
-        catch
-        {
-            SetStatus("Copy failed.");
-        }
+        if (candidate is null) { SetStatus("Nothing to copy."); return; }
+        try { Clipboard.SetText(candidate.Url); SetStatus("Stream URL copied to clipboard."); }
+        catch { SetStatus("Copy failed."); }
     }
 
     private void ShowPlaybackData()
@@ -545,22 +672,23 @@ public sealed partial class MainForm
 
         using var dlg = new Form
         {
-            Text = "Playback data",
-            Font = Font,
-            StartPosition = FormStartPosition.CenterParent,
-            Size = new Size(760, 560),
+            Text = "Playback data", Font = Font,
+            StartPosition = FormStartPosition.CenterParent, Size = new Size(760, 560),
         };
         var txt = new TextBox
         {
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Both,
-            BackColor = SystemColors.Window,
-            Text = sb.ToString(),
-            WordWrap = false,
+            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+            ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window,
+            Text = sb.ToString(), WordWrap = false,
         };
         dlg.Controls.Add(txt);
         dlg.ShowDialog(this);
+    }
+
+    private static bool IsLikely24x7(Channel? ch)
+    {
+        if (ch?.Tags is null) return false;
+        return ch.Tags.Contains("24/7", StringComparison.OrdinalIgnoreCase)
+            || ch.Tags.Contains("24x7", StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace X1XPortalClient.Portal;
@@ -172,6 +173,7 @@ public sealed class LoginData
     [JsonPropertyName("payCoreAddress")] public string? PayCoreAddress { get; set; }
     [JsonPropertyName("appModel")] public string? AppModel { get; set; }
     [JsonPropertyName("token")] public string? Token { get; set; } // short-lived exchange token (QR login flow)
+	[JsonPropertyName("sn")] public string? Sn { get; set; }       // device serial (returned by anonymous v3/snToken + v8/active)
 }
 
 public sealed class HeartBeatData
@@ -216,6 +218,10 @@ public sealed class Channel
     [JsonPropertyName("supportVideoType")] public string? SupportVideoType { get; set; }
     [JsonPropertyName("tags")] public string? Tags { get; set; }
     [JsonPropertyName("liveAddressList")] public List<LiveAddress>? LiveAddressList { get; set; }
+	
+	/// <summary>Category name from the getNextColumns("masnew_live") list.
+    /// Populated by PortalClient aggregation; NOT sent by the portal.</summary>
+    [JsonIgnore] public string? Category { get; set; }
 }
 
 /// <summary>One playable variant of a live channel: playCode x license, bound to a CDN by tag.</summary>
@@ -273,12 +279,15 @@ public sealed class EpgProgram
 public sealed class SlbInfoData
 {
     [JsonPropertyName("cdn_list")] public List<CdnEntry>? CdnList { get; set; }
-    [JsonPropertyName("play_params")] public string? PlayParams { get; set; }
-    [JsonPropertyName("nowTime")] public string? NowTime { get; set; }
-    [JsonPropertyName("invalidTime")] public string? InvalidTime { get; set; }
-    [JsonPropertyName("switchLiveSourceTimeV2")] public string? SwitchLiveSourceTimeV2 { get; set; }
-    [JsonPropertyName("switchVodSourceTimeV2")] public string? SwitchVodSourceTimeV2 { get; set; }
-    [JsonPropertyName("error_code")] public int? ErrorCode { get; set; }
+
+    // masnew returns these as JSON strings, numbers, or sometimes empty objects —
+    // we never read them, so accept whatever type arrives.
+    [JsonPropertyName("play_params")] public JsonElement? PlayParams { get; set; }
+    [JsonPropertyName("nowTime")] public JsonElement? NowTime { get; set; }
+    [JsonPropertyName("invalidTime")] public JsonElement? InvalidTime { get; set; }
+    [JsonPropertyName("switchLiveSourceTimeV2")] public JsonElement? SwitchLiveSourceTimeV2 { get; set; }
+    [JsonPropertyName("switchVodSourceTimeV2")] public JsonElement? SwitchVodSourceTimeV2 { get; set; }
+    [JsonPropertyName("error_code")] public JsonElement? ErrorCode { get; set; }
 }
 
 public sealed class CdnEntry
@@ -293,10 +302,14 @@ public sealed class CdnEntry
     [JsonPropertyName("spared_addr")] public string? SparedAddr { get; set; }
     [JsonPropertyName("spared_addr_mark")] public string? SparedAddrMark { get; set; }
     [JsonPropertyName("rule_id_mark")] public string? RuleIdMark { get; set; }
-    [JsonPropertyName("serial_number")] public int SerialNumber { get; set; }
+    [JsonPropertyName("serial_number")]
+	[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+	public int SerialNumber { get; set; }
     [JsonPropertyName("tag")] public string? Tag { get; set; }
     [JsonPropertyName("token")] public string? Token { get; set; }
-    [JsonPropertyName("weight")] public int? Weight { get; set; }
+    [JsonPropertyName("weight")]
+	[JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+	public int? Weight { get; set; }
     [JsonPropertyName("url_list")] public List<CdnUrl>? UrlList { get; set; }
 
     /// <summary>Tag names this CDN entry advertises (its own tag plus every url_list entry's tag).</summary>
@@ -315,6 +328,7 @@ public sealed class CdnUrl
 {
     [JsonPropertyName("url")] public string? Url { get; set; }
     [JsonPropertyName("tag")] public string? Tag { get; set; }
+	[JsonPropertyName("sign_type")] public string? SignType { get; set; } 
 }
 
 /* ════════════════════════════ VOD / series ════════════════════════════ */
@@ -483,4 +497,19 @@ public sealed class SubtitleFile
     [JsonPropertyName("url")] public string? Url { get; set; }
     [JsonPropertyName("md5")] public string? Md5 { get; set; }
     [JsonPropertyName("fileType")] public string? FileType { get; set; }
+}
+
+/* ════════════════════════════ anonymous activation ════════════════════════════ */
+
+public sealed class SnTokenData
+{
+    [JsonPropertyName("snToken")] public string? SnToken { get; set; }
+    [JsonPropertyName("sn")]      public string? Sn      { get; set; }
+}
+
+public sealed class ActiveData
+{
+    [JsonPropertyName("userId")]    public string? UserId    { get; set; }
+    [JsonPropertyName("userToken")] public string? UserToken { get; set; }
+    [JsonPropertyName("sn")]        public string? Sn        { get; set; }
 }

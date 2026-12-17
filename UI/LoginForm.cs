@@ -32,23 +32,29 @@ public sealed class LoginForm : Form
         Location = new Point(12, 210),
         AutoSize = true,
     };
+    private readonly CheckBox _chkAnonymous = new()
+    {
+        Text = "Anonymous access (no account required)",
+        Location = new Point(12, 232),
+        AutoSize = true,
+    };
     private readonly Button _btnSignIn = new()
     {
         Text = "Sign in",
-        Location = new Point(282, 240),
+        Location = new Point(282, 258),
         Size = new Size(80, 30),
         Anchor = AnchorStyles.Top | AnchorStyles.Right,
     };
     private readonly Button _btnExit = new()
     {
         Text = "Exit",
-        Location = new Point(196, 240),
+        Location = new Point(196, 258),
         Size = new Size(80, 30),
         Anchor = AnchorStyles.Top | AnchorStyles.Right,
     };
     private readonly ProgressBar _progress = new()
     {
-        Location = new Point(12, 282),
+        Location = new Point(12, 294),
         Size = new Size(350, 12),
         Style = ProgressBarStyle.Marquee,
         Visible = false,
@@ -56,7 +62,7 @@ public sealed class LoginForm : Form
     };
     private readonly Label _lblStatus = new()
     {
-        Location = new Point(12, 300),
+        Location = new Point(12, 312),
         Size = new Size(350, 30),
         ForeColor = SystemColors.GrayText,
         Text = "Credentials are the same ones the Xuper app uses.",
@@ -70,7 +76,7 @@ public sealed class LoginForm : Form
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(374, 336);
+        ClientSize = new Size(374, 352);
         AutoScaleMode = AutoScaleMode.Dpi;
 
         var lblTitle = new Label
@@ -94,7 +100,7 @@ public sealed class LoginForm : Form
         Controls.AddRange(new Control[]
         {
             lblTitle, lblSub, lblServer, _cboServer, lblUser, _txtUser, lblPass, _txtPass,
-            _chkRemember, _btnSignIn, _btnExit, _progress, _lblStatus,
+            _chkRemember, _chkAnonymous, _btnSignIn, _btnExit, _progress, _lblStatus,
         });
         AcceptButton = _btnSignIn;
 
@@ -107,10 +113,31 @@ public sealed class LoginForm : Form
             _txtPass.Text = _settings.Password;
             _chkRemember.Checked = true;
         }
+        _chkAnonymous.Checked = _settings.AnonymousMode;
+        ApplyAnonymousState();
 
+        _chkAnonymous.CheckedChanged += (_, _) => ApplyAnonymousState();
         _btnSignIn.Click += async (_, _) => await SignInAsync();
         _btnExit.Click += (_, _) => Close();
         FormClosed += (_, _) => _settings.Save();
+    }
+
+    private void ApplyAnonymousState()
+    {
+        var anon = _chkAnonymous.Checked;
+        _txtUser.Enabled = !anon;
+        _txtPass.Enabled = !anon;
+        _chkRemember.Enabled = !anon;
+        if (anon)
+        {
+            _lblStatus.ForeColor = SystemColors.GrayText;
+            _lblStatus.Text = "Anonymous mode — no account needed. Falls back to a shared pool if device activation fails.";
+        }
+        else
+        {
+            _lblStatus.ForeColor = SystemColors.GrayText;
+            _lblStatus.Text = "Credentials are the same ones the Xuper app uses.";
+        }
     }
 
     private async Task SignInAsync()
@@ -124,38 +151,76 @@ public sealed class LoginForm : Form
             return;
         }
         var backup = PortalClient.DefaultServers.FirstOrDefault(s => s != server) ?? "";
-        if (_txtUser.Text.Trim().Length == 0 || _txtPass.Text.Length == 0)
+        var isAnonymous = _chkAnonymous.Checked;
+
+        if (!isAnonymous &&
+            (_txtUser.Text.Trim().Length == 0 || _txtPass.Text.Length == 0))
         {
             Error("Enter your username and password.");
             return;
         }
 
+        var profile = isAnonymous ? PortalProfile.AnonymousProfile : PortalProfile.Authenticated;
         var session = new Session();
         var device = DeviceIdentity.FromSeed(_settings.DeviceSeed);
-        _settings.DeviceSeed = device.Seed;   // persist the synthetic identity — same device on next start
-        using var client = new PortalClient(server, backup, session, device, _settings.AcceptAllCertificates);
+        _settings.DeviceSeed = device.Seed;
+        using var client = new PortalClient(server, backup, session, device,
+                                            _settings.AcceptAllCertificates, profile);
 
-        SetBusy(true, $"Signing in to {server} …");
+        SetBusy(true, isAnonymous ? "Activating anonymous session…" : $"Signing in to {server} …");
         try
         {
-            var result = await client.LoginAsync(_txtUser.Text.Trim(), _txtPass.Text);
-            if (result.ReturnCode != "0" || result.Data is not { } login || string.IsNullOrEmpty(login.UserId))
+            LoginData login;
+
+            if (isAnonymous)
             {
-                SetBusy(false, "");
-                var why = DescribeCode(result.ReturnCode, result.ErrorMessage);
-                MessageBox.Show(this, why, "Sign-in failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                client.KinoBearer = _settings.KinoBearer;   // ← SeedPool is auto-created by PortalClient
+                var ok = await client.AnonymousActivateAsync().ConfigureAwait(false);
+                if (!ok)
+                {
+                    SetBusy(false, "");
+                    MessageBox.Show(this,
+                        "Anonymous activation failed.\n\nAll fallbacks were exhausted:\n" +
+                        "  1. Device activation (v3/snToken + v8/active)\n" +
+                        "  2. Shared account login\n" +
+                        "  3. Seed pool rescue\n\n" +
+                        "This usually means the portal is reachable but rejects the region (portal100024). " +
+                        "Try again later, or sign in with your own credentials.",
+                        "Anonymous sign-in failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                login = new LoginData
+                {
+                    UserId        = session.UserId,
+                    UserToken     = session.UserToken,
+                    PortalCode    = session.PortalCode,
+                    HasPay        = "0",
+                    RemainingDays = "",
+                };
+            }
+            else
+            {
+                var result = await client.LoginAsync(_txtUser.Text.Trim(), _txtPass.Text).ConfigureAwait(false);
+                if (result.ReturnCode != "0" || result.Data is not { } ld || string.IsNullOrEmpty(ld.UserId))
+                {
+                    SetBusy(false, "");
+                    var why = DescribeCode(result.ReturnCode, result.ErrorMessage);
+                    MessageBox.Show(this, why, "Sign-in failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                login = ld;
             }
 
             _settings.PrimaryServer = server;
             _settings.BackupServer = backup;
+            _settings.AnonymousMode = isAnonymous;
             _settings.Remember = _chkRemember.Checked;
-            if (_chkRemember.Checked)
+            if (_chkRemember.Checked && !isAnonymous)
             {
                 _settings.UserName = _txtUser.Text.Trim();
                 _settings.Password = _txtPass.Text;
             }
-            else
+            else if (!isAnonymous)
             {
                 _settings.UserName = "";
                 _settings.Password = "";
@@ -179,7 +244,8 @@ public sealed class LoginForm : Form
             SetBusy(false, "");
             MessageBox.Show(this,
                 "Could not reach the portal server.\n\n" + ex.Message +
-                "\n\nIf the server is blocked in your region, connect the VPN first (the app uses the normal Windows network stack).",
+                "\n\nThe app uses DoH (multi-provider) for DNS resolution. If the region is blocked " +
+                "you may need a VPN or to try anonymous mode.",
                 "Connection error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch (TaskCanceledException)
@@ -212,9 +278,10 @@ public sealed class LoginForm : Form
         _btnSignIn.Enabled = !busy;
         _btnExit.Enabled = !busy;
         _cboServer.Enabled = !busy;
-        _txtUser.Enabled = !busy;
-        _txtPass.Enabled = !busy;
-        _chkRemember.Enabled = !busy;
+        _txtUser.Enabled = !busy && !_chkAnonymous.Checked;
+        _txtPass.Enabled = !busy && !_chkAnonymous.Checked;
+        _chkRemember.Enabled = !busy && !_chkAnonymous.Checked;
+        _chkAnonymous.Enabled = !busy;
         _progress.Visible = busy;
         if (status != null) _lblStatus.Text = status;
     }

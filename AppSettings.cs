@@ -24,6 +24,14 @@ public sealed class AppSettings
     /// <summary>Persisted synthetic-device seed (the profile is regenerated identically from it).</summary>
     public string? DeviceSeed { get; set; }
 
+    /// <summary>Use anonymous access (device activation + shared account + seed pool)
+    /// instead of user credentials. When true, username/password are ignored.</summary>
+    public bool AnonymousMode { get; set; }
+
+    /// <summary>Kino seed backend bearer token. Default matches magis.js
+    /// KINO_BEARER_DEFAULT; can be overridden if the endpoint rotates.</summary>
+    public string KinoBearer { get; set; } = Portal.AnonymousConstants.KinoBearerDefault;
+	
     public string LiveUrlTemplate { get; set; } = PlaybackResolver.DefaultLiveTemplate;
     public string VodUrlTemplate { get; set; } = PlaybackResolver.DefaultVodTemplate;
 
