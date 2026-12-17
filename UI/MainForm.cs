@@ -2,10 +2,6 @@ using X1XPortalClient.Portal;
 
 namespace X1XPortalClient.UI;
 
-/// <summary>
-/// Main catalogue browser: Live TV / Movies & Series / Search tabs above a shared
-/// details panel with poster, info, quality-audio-subtitle selectors and VLC playback.
-/// </summary>
 public sealed partial class MainForm : Form
 {
     private readonly PortalClient _client;
@@ -15,7 +11,7 @@ public sealed partial class MainForm : Form
 
     private readonly System.Windows.Forms.Timer _heartbeatTimer = new();
 
-    // ── catalogues (full lists, cached; the visible lists are filtered views) ──
+    // ── catalogues ──
     private List<Channel> _channels = new();
     private List<HomeSection> _homeSections = new();
     private SlbInfoData? _slb;
@@ -24,7 +20,12 @@ public sealed partial class MainForm : Form
 
     // ── live tab ──
     private TextBox _txtLiveFilter = null!;
+    private TreeView _tvLiveCategories = null!;
     private ListView _lvChannels = null!;
+    private ImageList _liveIcons = null!;
+    private readonly Dictionary<string, string> _channelIconKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _channelIconPending = new(StringComparer.OrdinalIgnoreCase);
+    private string? _liveSelectedCategory;   // null = "All"
 
     // ── vod tab ──
     private TreeView _treeColumns = null!;
@@ -42,7 +43,7 @@ public sealed partial class MainForm : Form
     private PictureBox _pic = null!;
     private Label _lblTitle = null!;
     private ComboBox _cboEpisode = null!, _cboQuality = null!, _cboAudio = null!, _cboSubtitle = null!, _cboStream = null!;
-    private Button _btnPlay = null!, _btnCopyUrl = null!, _btnRawData = null!;
+    private Button _btnPlay = null!, _btnRawData = null!;
     private TextBox _txtInfo = null!;
     private Panel _details = null!;
     private TableLayoutPanel _detailsGrid = null!;
@@ -56,7 +57,6 @@ public sealed partial class MainForm : Form
     private StartPlayVodData? _currentVod;
     private List<Candidate> _currentCandidates = new();
 
-    /// <summary>Browse state for one column node in the catalogue tree.</summary>
     private sealed class ColumnState
     {
         public string Code = "";
@@ -101,13 +101,20 @@ public sealed partial class MainForm : Form
         mFile.DropDownItems.AddRange(new ToolStripItem[] { miSignOut, new ToolStripSeparator(), miExit });
 
         var mData = new ToolStripMenuItem("&Data");
-        var miRefresh = new ToolStripMenuItem("&Refresh everything", null, async (_, _) => await LoadAllAsync()) { ShortcutKeys = Keys.F5 };
+        var miRefresh = new ToolStripMenuItem("&Refresh everything", null, async (_, _) => await LoadAllAsync(force: true)) { ShortcutKeys = Keys.F5 };
         var miCdn = new ToolStripMenuItem("Reload &CDN list", null, async (_, _) => await LoadCdnAsync());
-        mData.DropDownItems.AddRange(new ToolStripItem[] { miRefresh, miCdn });
+		var miClearCache = new ToolStripMenuItem("&Clear cache", null, (_, _) =>
+		{
+			AssetCache.Clear();
+			SetStatus($"Cache cleared. Size now: {AssetCache.TotalBytes() / 1024.0:N0} KB.");
+		});
+        mData.DropDownItems.AddRange(new ToolStripItem[] { miRefresh, miCdn, miClearCache });
 
         var mTools = new ToolStripMenuItem("&Tools");
         var miTemplates = new ToolStripMenuItem("Stream URL &templates…", null, (_, _) => EditTemplates());
+		var miPlayer = new ToolStripMenuItem("&Player…", null, (_, _) => EditPlayer());
         mTools.DropDownItems.Add(miTemplates);
+		mTools.DropDownItems.Add(miPlayer);
 
         menu.Items.AddRange(new ToolStripItem[] { mFile, mData, mTools });
         MainMenuStrip = menu;
@@ -125,17 +132,37 @@ public sealed partial class MainForm : Form
         // ── tabs ──
         _tabs = new TabControl { Dock = DockStyle.Fill };
 
-        // Live TV tab
+        // Live TV tab — TreeView (left) + ListView (right)
         var livePage = new TabPage("Live TV");
+        var liveSplit = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            SplitterDistance = 280,
+            FixedPanel = FixedPanel.Panel1,
+        };
+
+        _tvLiveCategories = new TreeView { Dock = DockStyle.Fill, HideSelection = false };
+        _tvLiveCategories.AfterSelect += (_, e) => OnLiveCategorySelected(e.Node);
+
+        var liveRightPanel = new Panel { Dock = DockStyle.Fill };
         var liveTop = new Panel { Dock = DockStyle.Top, Height = 34 };
         _txtLiveFilter = new TextBox { Location = new Point(60, 5), Width = 320 };
         var lblLiveFilter = new Label { Text = "Filter:", Location = new Point(10, 8), AutoSize = true };
         _lblLiveCount = new Label { Location = new Point(390, 8), AutoSize = true, ForeColor = SystemColors.GrayText };
         liveTop.Controls.AddRange(new Control[] { lblLiveFilter, _txtLiveFilter, _lblLiveCount });
-        _lvChannels = MakeListView(("No.", 45), ("Category", 140), ("Channel", 250), ("Quality", 70), ("Format", 70), ("Tags", 180));
+
+        // 16×16 ImageList — keeps ListView row height unchanged
+        _liveIcons = new ImageList { ImageSize = new Size(16, 16), ColorDepth = ColorDepth.Depth32Bit };
+
+        _lvChannels = MakeListView(("No.", 45), ("Channel", 320), ("Quality", 70), ("Format", 70), ("Tags", 180));
+        _lvChannels.SmallImageList = _liveIcons;
         _lvChannels.Dock = DockStyle.Fill;
-        livePage.Controls.Add(_lvChannels);
-        livePage.Controls.Add(liveTop);
+
+        liveRightPanel.Controls.Add(_lvChannels);
+        liveRightPanel.Controls.Add(liveTop);
+        liveSplit.Panel1.Controls.Add(_tvLiveCategories);
+        liveSplit.Panel2.Controls.Add(liveRightPanel);
+        livePage.Controls.Add(liveSplit);
         _txtLiveFilter.TextChanged += (_, _) => ApplyLiveFilter();
 
         // VOD tab
@@ -209,17 +236,17 @@ public sealed partial class MainForm : Form
             Margin = new Padding(0),
         };
 
-        var lblEpisode   = MakeDetailLabel("Episode:");
-        var lblQuality   = MakeDetailLabel("Quality:");
-        var lblAudio     = MakeDetailLabel("Audio:");
+        var lblEpisode = MakeDetailLabel("Episode:");
+        var lblQuality = MakeDetailLabel("Quality:");
+        var lblAudio = MakeDetailLabel("Audio:");
         var lblSubtitles = MakeDetailLabel("Subtitles:");
-        var lblStream    = MakeDetailLabel("Stream:");
+        var lblStream = MakeDetailLabel("Stream:");
 
-        _cboEpisode  = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
-        _cboQuality  = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
-        _cboAudio    = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+        _cboEpisode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
+        _cboQuality = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
+        _cboAudio = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
         _cboSubtitle = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
-        _cboStream   = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+        _cboStream = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
 
         _btnPlay = new Button
         {
@@ -228,7 +255,6 @@ public sealed partial class MainForm : Form
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             Margin = new Padding(0, 4, 8, 4),
         };
-        _btnCopyUrl = new Button { Text = "Copy URL", Size = new Size(90, 28), Margin = new Padding(0, 4, 8, 4) };
         _btnRawData = new Button { Text = "Playback data…", Size = new Size(110, 28), Margin = new Padding(0, 4, 0, 4) };
 
         _txtInfo = new TextBox
@@ -258,29 +284,26 @@ public sealed partial class MainForm : Form
         _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _detailsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
 
-        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 28f));   // title
-        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));   // episode / quality / audio
-        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));   // subtitles / stream
-        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));   // buttons
-        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // info box
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 28f));
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 30f));
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));
+        _detailsGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _detailsGrid.Controls.Add(_lblTitle, 0, 0);
         _detailsGrid.SetColumnSpan(_lblTitle, 6);
-
         _detailsGrid.Controls.Add(lblEpisode, 0, 1);
         _detailsGrid.Controls.Add(_cboEpisode, 1, 1);
         _detailsGrid.Controls.Add(lblQuality, 2, 1);
         _detailsGrid.Controls.Add(_cboQuality, 3, 1);
         _detailsGrid.Controls.Add(lblAudio, 4, 1);
         _detailsGrid.Controls.Add(_cboAudio, 5, 1);
-
         _detailsGrid.Controls.Add(lblSubtitles, 0, 2);
         _detailsGrid.Controls.Add(_cboSubtitle, 1, 2);
         _detailsGrid.Controls.Add(lblStream, 2, 2);
         _detailsGrid.Controls.Add(_cboStream, 3, 2);
         _detailsGrid.SetColumnSpan(_cboStream, 3);
 
-        // Buttons row (FlowLayoutPanel so they stay tidy and never overlap combos)
         var btnPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -290,7 +313,6 @@ public sealed partial class MainForm : Form
             Padding = new Padding(0),
         };
         btnPanel.Controls.Add(_btnPlay);
-        btnPanel.Controls.Add(_btnCopyUrl);
         btnPanel.Controls.Add(_btnRawData);
         _detailsGrid.Controls.Add(btnPanel, 0, 3);
         _detailsGrid.SetColumnSpan(btnPanel, 6);
@@ -332,20 +354,14 @@ public sealed partial class MainForm : Form
         _btnSearch.Click += async (_, _) => await RunSearchAsync();
         _txtSearch.KeyDown += async (_, e) =>
         {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                await RunSearchAsync();
-            }
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await RunSearchAsync(); }
         };
         _btnPlay.Click += async (_, _) => await PlayCurrentAsync();
-        _btnCopyUrl.Click += (_, _) => CopyCurrentUrl();
         _btnRawData.Click += (_, _) => ShowPlaybackData();
         _cboEpisode.SelectedIndexChanged += (_, _) => OnEpisodeChanged();
         _cboQuality.SelectedIndexChanged += (_, _) => OnQualityChanged();
         _cboAudio.SelectedIndexChanged += (_, _) => OnAudioChanged();
 
-        // heartbeat (v5) — keeps the token alive, mirroring ac.f1
         _heartbeatTimer.Interval = Math.Max(30, _session.HeartbeatSeconds) * 1000;
         _heartbeatTimer.Tick += async (_, _) => await HeartbeatTickAsync();
         _heartbeatTimer.Start();
@@ -391,9 +407,10 @@ public sealed partial class MainForm : Form
 
     private bool _loading;
 
-    private async Task LoadAllAsync()
+    private async Task LoadAllAsync(bool force = false)
     {
         if (_loading) return;
+		if (force) AssetCache.Clear();
         _loading = true;
         CancelDetailWork();
         _currentChannel = null;
@@ -409,7 +426,7 @@ public sealed partial class MainForm : Form
                 _channels = channels;
                 _dataVersion = live.DataVersion ?? _dataVersion;
                 _expireTimeStr = live.ExpireTimeStr ?? _expireTimeStr;
-                ApplyLiveFilter();
+                BuildLiveCategoryTree();
             }
 
             SetStatus("Loading home catalogue (getHome) …");
@@ -419,7 +436,7 @@ public sealed partial class MainForm : Form
 
             await LoadCdnAsync();
 
-            SetStatus($"Ready — {_channels.Count} channels, {_homeSections.Count} home sections, {_slb?.CdnList?.Count ?? 0} CDN entries.");
+            SetStatus($"Ready — {_channels.Count} channels, {_homeSections.Count} home sections, {_slb?.CdnList?.Count ?? 0} CDN entries.  Cache: {AssetCache.TotalBytes() / 1024.0:N0} KB");
         }
         catch (Exception ex)
         {
@@ -447,6 +464,8 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /* ════════════════════ VOD tree (getHome sections + lazy children) ════════════════════ */
+
     private void BuildTree()
     {
         _treeColumns.BeginUpdate();
@@ -454,7 +473,7 @@ public sealed partial class MainForm : Form
         foreach (var section in _homeSections)
         {
             var node = new TreeNode(section.Name ?? section.Code ?? "section") { Tag = section };
-            node.Nodes.Add(new TreeNode("…")); // lazy-expansion placeholder
+            node.Nodes.Add(new TreeNode("…"));   // lazy-expansion placeholder
             _treeColumns.Nodes.Add(node);
         }
         _treeColumns.EndUpdate();
@@ -486,20 +505,95 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /* ════════════════════ live category tree ════════════════════ */
+
+    private void BuildLiveCategoryTree()
+    {
+        _tvLiveCategories.BeginUpdate();
+        _tvLiveCategories.Nodes.Clear();
+
+        var byCategory = _channels
+            .GroupBy(c => c.Category ?? "(uncategorized)")
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var allNode = new TreeNode($"All ({_channels.Count})") { Tag = "__ALL__" };
+        _tvLiveCategories.Nodes.Add(allNode);
+
+        foreach (var grp in byCategory)
+        {
+            var name = grp.Key;
+            var flag = CountryFlag.GetFlag(name);
+            var label = string.IsNullOrEmpty(flag) ? $"{name} ({grp.Count()})" : $"{flag}  {name} ({grp.Count()})";
+            var node = new TreeNode(label) { Tag = name };
+            allNode.Nodes.Add(node);
+        }
+
+        allNode.Expand();
+        _tvLiveCategories.SelectedNode = allNode;
+        _tvLiveCategories.EndUpdate();
+    }
+
+    private void OnLiveCategorySelected(TreeNode? node)
+    {
+        if (node?.Tag is not string tag) return;
+        _liveSelectedCategory = tag == "__ALL__" ? null : tag;
+        ApplyLiveFilter();
+    }
+
+    /* ════════════════════ channel icons (16×16, row height unchanged) ════════════════════ */
+
+    private string EnsureChannelIcon(string? iconUrl)
+    {
+        if (string.IsNullOrWhiteSpace(iconUrl)) return "";
+        if (_channelIconKeys.TryGetValue(iconUrl, out var key)) return key;
+
+        // Reserve a key immediately so the same URL isn't scheduled twice
+        key = "i" + _channelIconKeys.Count.ToString();
+        _channelIconKeys[iconUrl] = key;
+
+        if (_channelIconPending.Add(iconUrl))
+            _ = LoadChannelIconAsync(iconUrl, key);
+        return key;
+    }
+
+    private async Task LoadChannelIconAsync(string url, string key)
+    {
+        try
+        {
+            var bmp = await ImageLoader.LoadAsync(url).ConfigureAwait(false);
+            if (bmp is null) { _channelIconPending.Remove(url); return; }
+            using var small = new Bitmap(bmp, new Size(16, 16));
+            var thumb = new Bitmap(small);   // detach from the original
+
+            if (!IsDisposed)
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed) return;
+                    _liveIcons.Images.Add(key, thumb);   // ImageList owns the bitmap now
+                    _channelIconPending.Remove(url);
+                    if (IsHandleCreated) _lvChannels.Invalidate();
+                }));
+        }
+        catch { _channelIconPending.Remove(url); }
+    }
+
     /* ════════════════════════════ filters ════════════════════════════ */
 
     private void ApplyLiveFilter()
     {
         var q = _txtLiveFilter.Text.Trim();
         IEnumerable<Channel> src = _channels;
-        if (q.Length > 0)
-            src = src.Where(c => Contains(c.Name, q) || Contains(c.Alias, q) || Contains(c.KeyWords, q)
-                              || Contains(c.ChannelCode, q) || Contains(c.Category, q));
 
-        // Sort by category, then by portal channel number (0 last), then by name
+        if (_liveSelectedCategory is { } cat)
+            src = src.Where(c => string.Equals(c.Category, cat, StringComparison.OrdinalIgnoreCase));
+
+        if (q.Length > 0)
+            src = src.Where(c => Contains(c.Name, q) || Contains(c.Alias, q)
+                              || Contains(c.KeyWords, q) || Contains(c.ChannelCode, q));
+
         var ordered = src
-            .OrderBy(c => c.Category ?? "", StringComparer.OrdinalIgnoreCase)
-            .ThenBy(c => c.ChannelNumber > 0 ? c.ChannelNumber : int.MaxValue)
+            .OrderBy(c => c.ChannelNumber > 0 ? c.ChannelNumber : int.MaxValue)
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -508,10 +602,12 @@ public sealed partial class MainForm : Form
         var row = 1;
         foreach (var c in ordered)
         {
-            // "No." is a sequential row index (unique); the portal's own channel
-            // number goes into the tooltip when present.
+            var iconUrl = !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl;
+            var iconKey = EnsureChannelIcon(iconUrl);
+
             var item = new ListViewItem(row.ToString()) { Tag = c };
-            item.SubItems.Add(c.Category ?? "");
+            if (!string.IsNullOrEmpty(iconKey))
+                item.ImageKey = iconKey;
             item.SubItems.Add(c.Name ?? "");
             item.SubItems.Add(c.Quality ?? "");
             item.SubItems.Add(c.SupportVideoType ?? "");
@@ -571,7 +667,6 @@ public sealed partial class MainForm : Form
 
     private async Task HeartbeatTickAsync()
     {
-        // Anonymous sessions don't use v5/heartbeat — skip and just show status.
         if (_client.Profile.Anonymous)
         {
             _lblHeartbeat.Text = "anonymous session";
@@ -632,4 +727,96 @@ public sealed partial class MainForm : Form
             SetStatus("URL templates saved.");
         }
     }
+	
+	private void EditPlayer()
+	{
+		using var dlg = new Form
+		{
+			Text = "Player selection",
+			Font = Font,
+			FormBorderStyle = FormBorderStyle.FixedDialog,
+			MaximizeBox = false,
+			MinimizeBox = false,
+			StartPosition = FormStartPosition.CenterParent,
+			ClientSize = new Size(560, 232),
+			// Owner = MainForm (not the dialog itself). This is what avoids the Browse deadlock.
+		};
+	
+		var lbl = new Label
+		{
+			Text = "Choose the media player used for playback:",
+			Location = new Point(12, 12),
+			AutoSize = true,
+		};
+	
+		var rbMpv = new RadioButton
+		{
+			Text = "mpv (recommended for TS streams with subtitles)",
+			Location = new Point(12, 40),
+			AutoSize = true,
+			Checked = PlayerLauncher.IsMpv(_settings),
+		};
+		var rbVlc = new RadioButton
+		{
+			Text = "VLC (may crash on .ts streams with external subtitles)",
+			Location = new Point(12, 66),
+			AutoSize = true,
+			Checked = !PlayerLauncher.IsMpv(_settings),
+		};
+	
+		var lblMpv = new Label { Text = "mpv path:", Location = new Point(12, 104), AutoSize = true };
+		var txtMpv = new TextBox { Location = new Point(12, 124), Width = 440, Text = _settings.MpvPath ?? "" };
+		var btnMpv = new Button { Text = "Browse…", Location = new Point(462, 122), Width = 76 };
+	
+		var lblVlc = new Label { Text = "VLC path:", Location = new Point(12, 154), AutoSize = true };
+		var txtVlc = new TextBox { Location = new Point(12, 174), Width = 440, Text = _settings.VlcPath ?? "" };
+		var btnVlc = new Button { Text = "Browse…", Location = new Point(462, 172), Width = 76 };
+	
+		// Owner = this (MainForm) — NOT dlg. Avoids the modal-in-modal deadlock on Windows 10/11.
+		btnMpv.Click += (_, _) =>
+		{
+			using var ofd = new OpenFileDialog
+			{
+				Filter = "mpv|mpv.exe|All executables|*.exe",
+				CheckFileExists = true,
+				Title = "Locate mpv.exe",
+				InitialDirectory = Path.GetDirectoryName(txtMpv.Text) is { Length: > 0 } d && Directory.Exists(d)
+					? d
+					: Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+			};
+			if (ofd.ShowDialog(this) == DialogResult.OK) txtMpv.Text = ofd.FileName;
+		};
+		btnVlc.Click += (_, _) =>
+		{
+			using var ofd = new OpenFileDialog
+			{
+				Filter = "VLC|vlc.exe|All executables|*.exe",
+				CheckFileExists = true,
+				Title = "Locate vlc.exe",
+				InitialDirectory = Path.GetDirectoryName(txtVlc.Text) is { Length: > 0 } d && Directory.Exists(d)
+					? d
+					: Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+			};
+			if (ofd.ShowDialog(this) == DialogResult.OK) txtVlc.Text = ofd.FileName;
+		};
+	
+		var btnOk = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(360, 194), Width = 90 };
+		var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(456, 194), Width = 82 };
+	
+		dlg.Controls.AddRange(new Control[]
+		{
+			lbl, rbMpv, rbVlc, lblMpv, txtMpv, btnMpv, lblVlc, txtVlc, btnVlc, btnOk, btnCancel,
+		});
+		dlg.AcceptButton = btnOk;
+		dlg.CancelButton = btnCancel;
+	
+		if (dlg.ShowDialog(this) == DialogResult.OK)
+		{
+			_settings.PlayerKind = rbMpv.Checked ? "mpv" : "vlc";
+			_settings.MpvPath = string.IsNullOrWhiteSpace(txtMpv.Text) ? null : txtMpv.Text.Trim();
+			_settings.VlcPath = string.IsNullOrWhiteSpace(txtVlc.Text) ? null : txtVlc.Text.Trim();
+			_settings.Save();
+			SetStatus($"Player set to {_settings.PlayerKind}.");
+		}
+	}
 }

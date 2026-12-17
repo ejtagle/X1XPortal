@@ -219,6 +219,9 @@ public sealed class MediaProxy : IAsyncDisposable
             if (ctx.Request.Headers["Range"] is { Length: > 0 } range)
                 req.Headers.TryAddWithoutValidation("Range", range);
 
+			if (state.Headers.TryGetValue("Content-Auth", out var authHdr))
+				Log($"AUTH header={authHdr}");
+			
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             var status = (int)resp.StatusCode;
             Log($"UPSTREAM {status} {state.Url} (token {token})");

@@ -1,10 +1,9 @@
+using System.Security.Cryptography;
+using System.Text;
+using X1XPortalClient.Portal;
+
 namespace X1XPortalClient.UI;
 
-/// <summary>
-/// Async poster/icon loader with a small in-memory LRU cache.
-/// Cache entries are intentionally NOT disposed on eviction — a PictureBox may
-/// still be painting one; the GC finalizes GDI+ handles safely.
-/// </summary>
 public static class ImageLoader
 {
     private static readonly LinkedList<(string Url, Bitmap Image)> Cache = new();
@@ -12,6 +11,33 @@ public static class ImageLoader
     private const int MaxEntries = 160;
     private static readonly object Gate = new();
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    private static string DiskPath(string url)
+    {
+        var hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(url))).ToLowerInvariant();
+        var dir = Path.Combine(AssetCache.Root, "img");
+        try { Directory.CreateDirectory(dir); } catch { }
+        return Path.Combine(dir, hash + ".img");
+    }
+
+    private static Image? LoadFromDisk(string url)
+    {
+        try
+        {
+            var p = DiskPath(url);
+            if (!File.Exists(p)) return null;
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(p) > TimeSpan.FromDays(30)) return null;
+            using var fs = File.OpenRead(p);
+            using var tmp = Image.FromStream(fs);
+            return new Bitmap(tmp);   // detach
+        }
+        catch { return null; }
+    }
+
+    private static void SaveToDisk(string url, byte[] bytes)
+    {
+        try { File.WriteAllBytes(DiskPath(url), bytes); } catch { }
+    }
 
     public static async Task<Image?> LoadAsync(string? url, CancellationToken ct = default)
     {
@@ -30,21 +56,40 @@ public static class ImageLoader
             }
         }
 
+        // Disk cache first (fast)
+        var disk = LoadFromDisk(u);
+        if (disk is not null)
+        {
+            var bmp = disk as Bitmap ?? new Bitmap(disk);
+            lock (Gate)
+            {
+                if (Index.TryGetValue(u, out var old)) Cache.Remove(old);
+                Cache.AddFirst((u, bmp));
+                Index[u] = Cache.First!;
+                while (Cache.Count > MaxEntries)
+                {
+                    var last = Cache.Last!;
+                    Cache.RemoveLast();
+                    Index.Remove(last.Value.Item1);
+                }
+            }
+            return bmp;
+        }
+		
+        // Network
         try
         {
             using var resp = await Http.GetAsync(u, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+            SaveToDisk(u, bytes);
             using var ms = new MemoryStream(bytes);
             using var tmp = Image.FromStream(ms);
-            var copy = new Bitmap(tmp);   // detach from the stream
+            var copy = new Bitmap(tmp);
 
             lock (Gate)
             {
-                if (Index.TryGetValue(u, out var old))
-                {
-                    Cache.Remove(old);
-                }
+                if (Index.TryGetValue(u, out var old)) Cache.Remove(old);
                 Cache.AddFirst((u, copy));
                 Index[u] = Cache.First!;
                 while (Cache.Count > MaxEntries)
@@ -56,9 +101,6 @@ public static class ImageLoader
             }
             return copy;
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 }

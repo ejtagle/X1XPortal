@@ -221,7 +221,7 @@ public sealed class Channel
 	
 	/// <summary>Category name from the getNextColumns("masnew_live") list.
     /// Populated by PortalClient aggregation; NOT sent by the portal.</summary>
-    [JsonIgnore] public string? Category { get; set; }
+    public string? Category { get; set; }
 }
 
 /// <summary>One playable variant of a live channel: playCode x license, bound to a CDN by tag.</summary>

@@ -227,11 +227,32 @@ public sealed partial class MainForm
         {
             _cboSubtitle.Items.Add("Off");
             foreach (var st in ep.Value.SubtitleList)
-                _cboSubtitle.Items.Add(new ComboItem<SubtitleTrack>(
-                    string.IsNullOrWhiteSpace(st.Language) ? "track" : st.Language +
-                    (string.IsNullOrWhiteSpace(st.TransLanguage) ? "" : $" → {st.TransLanguage}"), st));
+            {
+                var label = FormatSubtitleLabel(st);
+                _cboSubtitle.Items.Add(new ComboItem<SubtitleTrack>(label, st));
+            }
             _cboSubtitle.SelectedIndex = 0;
         }
+    }
+
+    private static string FormatSubtitleLabel(SubtitleTrack st)
+    {
+        var lang = (st.Language ?? "").Trim();
+        var trans = (st.TransLanguage ?? "").Trim();
+        var flag = LanguageFlag.GetFlag(lang);
+        var transFlag = LanguageFlag.GetFlag(trans);
+
+        var baseText = string.IsNullOrEmpty(lang) ? "track" : FriendlyAudioName(lang);
+        var flagPrefix = string.IsNullOrEmpty(flag) ? "" : $"{flag} ";
+        var text = string.IsNullOrEmpty(lang) ? baseText : $"{flagPrefix}{baseText}";
+
+        if (!string.IsNullOrEmpty(trans))
+        {
+            var transText = FriendlyAudioName(trans);
+            var transPrefix = string.IsNullOrEmpty(transFlag) ? "" : $"{transFlag} ";
+            text += $" → {transPrefix}{transText}";
+        }
+        return text;
     }
 
     private static string VodQualityLabel(QualityGroup g)
@@ -253,7 +274,6 @@ public sealed partial class MainForm
 
     private void OnQualityChanged()
     {
-        // Live channels: quality combo holds LiveAddress items directly.
         if (_currentChannel is { } ch && _cboQuality.SelectedItem is ComboItem<LiveAddress> la)
         {
             if (_client.Profile.Anonymous)
@@ -276,8 +296,6 @@ public sealed partial class MainForm
             return;
         }
 
-        // VOD: quality holds QualityGroup items; audio combo is filled from its movieList,
-        // splitting comma/slash-separated audioInfo into one selectable item per language.
         if (_cboQuality.SelectedItem is ComboItem<QualityGroup> group)
         {
             _cboAudio.Items.Clear();
@@ -307,8 +325,10 @@ public sealed partial class MainForm
                     for (var idx = 0; idx < parts.Count; idx++)
                     {
                         var lang = parts[idx];
+                        var flag = LanguageFlag.GetFlag(lang);
                         var friendly = FriendlyAudioName(lang);
-                        var label = parts.Count > 1 ? $"{friendly} ({idx + 1}/{parts.Count})" : friendly;
+                        var flagPrefix = string.IsNullOrEmpty(flag) ? "" : $"{flag} ";
+                        var label = parts.Count > 1 ? $"{flagPrefix}{friendly} ({idx + 1}/{parts.Count})" : $"{flagPrefix}{friendly}";
                         var opt = new AudioOption(m, idx, lang, label);
                         _cboAudio.Items.Add(new ComboItem<AudioOption>(label, opt));
                     }
@@ -470,18 +490,18 @@ public sealed partial class MainForm
 
     private async Task PlayCurrentAsync()
     {
-        // ── Anonymous + Live ──
         if (_client.Profile.Anonymous && _currentChannel is { } ch && !string.IsNullOrEmpty(ch.ChannelCode))
         {
             try
             {
                 SetStatus("Resolving live channel (anonymous) …");
+				_client.InvalidateLiveCache(ch.ChannelCode!);   // or a no-arg version clearing all
                 var live = await _client.ResolveLiveAsync(ch.ChannelCode!).ConfigureAwait(false);
                 if (live is not null)
                 {
-                    var vlc = VlcLauncher.EnsureVlc(this, _settings);
-                    if (vlc is null) return;
-
+					var player = PlayerLauncher.EnsurePlayer(this, _settings);
+					if (player is null) return;
+					
                     _mediaProxy ??= new MediaProxy();
                     try { _mediaProxy.Start(); } catch { }
 
@@ -496,7 +516,8 @@ public sealed partial class MainForm
                         is247: IsLikely24x7(ch));
 
                     var proxyUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
-                    VlcLauncher.Play(vlc, proxyUrl, DownloadSubtitleIfNeeded());
+                    var subtitlePath = DownloadSubtitleIfNeeded();
+                    PlayerLauncher.Play(player, proxyUrl, subtitlePath, null, _settings);
                     SetStatus("Playing live via DoH proxy: " + proxyUrl);
                     return;
                 }
@@ -505,15 +526,13 @@ public sealed partial class MainForm
             catch (Exception ex) { SetStatus("Anonymous live resolve error: " + ex.Message); }
         }
 
-        // ── Anonymous + VOD ──
         if (_client.Profile.Anonymous && _currentAsset is { } asset && !string.IsNullOrEmpty(asset.ContentId))
         {
             await PlayAnonymousVodAsync(asset);
             return;
         }
 
-        // ── Auth mode (or fallback) ──
-        PlayCurrent();
+        await PlayCurrentAsync2();
     }
 
     private async Task PlayAnonymousVodAsync(AssetItem asset)
@@ -541,9 +560,9 @@ public sealed partial class MainForm
             var result = await _client.ResolveVodAnonymousAsync(contentId, seriesContentId, preferred)
                 .ConfigureAwait(false);
 
-            var vlc = VlcLauncher.EnsureVlc(this, _settings);
-            if (vlc is null) return;
-
+			var player = PlayerLauncher.EnsurePlayer(this, _settings);
+			if (player is null) return;
+			
             _mediaProxy ??= new MediaProxy();
             try { _mediaProxy.Start(); } catch { }
 
@@ -554,7 +573,8 @@ public sealed partial class MainForm
             var ext = result.Mime == "video/mp2t" ? "ts" : "mp4";
             var proxyUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.{ext}";
 
-            VlcLauncher.Play(vlc, proxyUrl, DownloadSubtitleIfNeeded(), selectedAudioLang);
+            var subtitlePath = DownloadSubtitleIfNeeded();
+			PlayerLauncher.Play(player, proxyUrl, subtitlePath, selectedAudioLang, _settings);
             SetStatus("Playing VOD via DoH proxy: " + proxyUrl);
         }
         catch (Exception ex)
@@ -565,7 +585,7 @@ public sealed partial class MainForm
         }
     }
 
-    private void PlayCurrent()
+    private async Task PlayCurrentAsync2()
     {
         var candidate = SelectedCandidate();
         if (candidate is null)
@@ -575,19 +595,20 @@ public sealed partial class MainForm
         }
         try
         {
-            var vlc = VlcLauncher.EnsureVlc(this, _settings);
-            if (vlc is null) return;
-
+			var player = PlayerLauncher.EnsurePlayer(this, _settings);
+			if (player is null) return;
+			
             string? audioLang = null;
             if (_cboAudio.SelectedItem is ComboItem<AudioOption> opt && !string.IsNullOrEmpty(opt.Value.Lang))
                 audioLang = opt.Value.Lang;
 
-            VlcLauncher.Play(vlc, candidate.Url, DownloadSubtitleIfNeeded(), audioLang);
-            SetStatus("Launched in VLC: " + (candidate.Url.Length > 96 ? candidate.Url[..96] + "…" : candidate.Url));
+            var subtitlePath = DownloadSubtitleIfNeeded();
+			PlayerLauncher.Play(player, candidate.Url, subtitlePath, audioLang, _settings);
+            SetStatus("Launched in Player: " + (candidate.Url.Length > 96 ? candidate.Url[..96] + "…" : candidate.Url));
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Could not start VLC:\n\n" + ex.Message, "Playback",
+            MessageBox.Show(this, "Could not start Player:\n\n" + ex.Message, "Playback",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
@@ -599,33 +620,53 @@ public sealed partial class MainForm
             if (_cboSubtitle.SelectedItem is not ComboItem<SubtitleTrack> track) return null;
             var file = track.Value.File?.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Url));
             if (file is null) return null;
-
-            var content = _client.Profile.Anonymous
-                ? SubtitleHttp.DownloadStringDoh(file.Url!)
-                : SubtitleHttp.DownloadString(file.Url!);
-
+    
+            SetStatus($"Downloading subtitle [{track.Value.Language}] …");
+            var (ok, content, err) = SubtitleHttp.DownloadSubtitleSync(file.Url!, _client.Profile.Anonymous);
+            if (!ok)
+            {
+                SetStatus($"Subtitle download failed ({err}) — playing without subtitles");
+                return null;
+            }
+    
+            // Try to unwrap the portal's 3DES-hex wire format
             if (content.Length > 32 && content.Length % 2 == 0 && content.All(Uri.IsHexDigit))
             {
                 try
                 {
                     var plain = PortalCrypto.Decrypt(content, PortalCrypto.SubtitleKey);
-                    if (plain.Length > 0) content = plain;
+                    if (plain.Length > 0 && plain.Contains("-->")) content = plain;
                 }
                 catch { }
             }
-            var path = Path.Combine(Path.GetTempPath(), $"x1x_sub_{track.Value.Language ?? "track"}.srt");
-            File.WriteAllText(path, content);
-            return path;
+    
+			// in DownloadSubtitleIfNeeded, replace the path selection block with:
+			var ext = (file.FileType ?? "").Trim().ToLowerInvariant();
+			var safeExt = ext switch
+			{
+				"vtt" => "vtt",
+				"ass" => "ass",
+				"ssa" => "ssa",
+				_ => "srt",
+			};
+			var path = Path.Combine(Path.GetTempPath(), $"x1x_sub.{safeExt}");
+			try
+			{
+				File.WriteAllText(path, content, Encoding.UTF8);
+			}
+			catch (Exception ex)
+			{
+				SetStatus("Subtitle save failed: " + ex.Message);
+				return null;
+			}
+			SetStatus($"Subtitle saved: {path}");
+			return path;        
+		}
+        catch (Exception ex)
+        {
+            SetStatus("Subtitle download error: " + ex.Message);
+            return null;
         }
-        catch { return null; }
-    }
-
-    private void CopyCurrentUrl()
-    {
-        var candidate = SelectedCandidate();
-        if (candidate is null) { SetStatus("Nothing to copy."); return; }
-        try { Clipboard.SetText(candidate.Url); SetStatus("Stream URL copied to clipboard."); }
-        catch { SetStatus("Copy failed."); }
     }
 
     private void ShowPlaybackData()

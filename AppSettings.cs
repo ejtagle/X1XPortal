@@ -17,6 +17,12 @@ public sealed class AppSettings
     public bool Remember { get; set; }
 
     public string? VlcPath { get; set; }
+	
+	/// <summary>Player to use for playback: "vlc" or "mpv". Defaults to mpv when available.</summary>
+	public string PlayerKind { get; set; } = "mpv";
+
+	/// <summary>Path to mpv.exe. Null = not configured yet (auto-detect / prompt).</summary>
+	public string? MpvPath { get; set; }
 
     /// <summary>Mirror the original client's trust-all TLS (see README — the panel certs may not validate).</summary>
     public bool AcceptAllCertificates { get; set; } = true;
