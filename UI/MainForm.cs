@@ -13,6 +13,9 @@ public sealed partial class MainForm : Form
 
     // ── catalogues ──
     private List<Channel> _channels = new();
+    private List<Channel> _portalChannels = new();   // channels from the portal only
+    private List<Channel> _communityChannels = new(); // world_ip_tv + iptv-org
+    private bool _loadingCommunity;
     private List<HomeSection> _homeSections = new();
     private SlbInfoData? _slb;
     private string _dataVersion = "";
@@ -77,6 +80,8 @@ public sealed partial class MainForm : Form
         FormClosed += (_, _) =>
         {
             _detailCts?.Cancel();
+            _liveFilterTimer?.Stop();
+            _liveFilterTimer?.Dispose();
             _heartbeatTimer.Stop();
             _heartbeatTimer.Dispose();
         };
@@ -163,7 +168,15 @@ public sealed partial class MainForm : Form
         liveSplit.Panel1.Controls.Add(_tvLiveCategories);
         liveSplit.Panel2.Controls.Add(liveRightPanel);
         livePage.Controls.Add(liveSplit);
-        _txtLiveFilter.TextChanged += (_, _) => ApplyLiveFilter();
+        // Debounce the filter: with the community lists merged in, "All" can
+        // hold 20k+ rows and rebuilding the ListView per keystroke stutters.
+        _liveFilterTimer = new System.Windows.Forms.Timer { Interval = 250 };
+        _liveFilterTimer.Tick += (_, _) =>
+        {
+            _liveFilterTimer.Stop();
+            ApplyLiveFilter();
+        };
+        _txtLiveFilter.TextChanged += (_, _) => { _liveFilterTimer.Stop(); _liveFilterTimer.Start(); };
 
         // VOD tab
         var vodPage = new TabPage("Movies & Series");
@@ -370,6 +383,7 @@ public sealed partial class MainForm : Form
 
     private TabControl _tabs = null!;
     private Label _lblLiveCount = null!, _lblVodCount = null!, _lblSearchHint = null!;
+    private System.Windows.Forms.Timer _liveFilterTimer = null!;
 
     private static Label MakeDetailLabel(string text) => new()
     {
@@ -423,10 +437,9 @@ public sealed partial class MainForm : Form
             var live = await _client.GetLiveDataAsync(_dataVersion, _expireTimeStr);
             if (live?.ChannelList is { Count: > 0 } channels)
             {
-                _channels = channels;
+                _portalChannels = channels;
                 _dataVersion = live.DataVersion ?? _dataVersion;
                 _expireTimeStr = live.ExpireTimeStr ?? _expireTimeStr;
-                BuildLiveCategoryTree();
             }
 
             SetStatus("Loading home catalogue (getHome) …");
@@ -434,9 +447,16 @@ public sealed partial class MainForm : Form
             _homeSections = home?.RecommendList ?? new List<HomeSection>();
             BuildTree();
 
+            // Portal channels show immediately; the community lists load in
+            // the background (cached after the first run) and refresh the
+            // tree when they arrive.
+            MergeChannelLists();
+            BuildLiveCategoryTree();
+            _ = LoadCommunityInBackgroundAsync();
+
             await LoadCdnAsync();
 
-            SetStatus($"Ready — {_channels.Count} channels, {_homeSections.Count} home sections, {_slb?.CdnList?.Count ?? 0} CDN entries.  Cache: {AssetCache.TotalBytes() / 1024.0:N0} KB");
+            SetStatus($"Ready — {_channels.Count} channels ({_portalChannels.Count} portal + {_communityChannels.Count} community so far), {_homeSections.Count} home sections, {_slb?.CdnList?.Count ?? 0} CDN entries.  Cache: {AssetCache.TotalBytes() / 1024.0:N0} KB");
         }
         catch (Exception ex)
         {
@@ -448,6 +468,73 @@ public sealed partial class MainForm : Form
         {
             _loading = false;
         }
+    }
+
+    /// <summary>Fetches (or reuses the cached) community channel catalogue,
+    /// then re-merges the channel list and rebuilds the category tree.
+    /// Never throws — a GitHub outage just leaves the portal channels as-is.</summary>
+    private async Task LoadCommunityInBackgroundAsync()
+    {
+        if (_loadingCommunity) return;
+        _loadingCommunity = true;
+        try
+        {
+            SetStatus("Loading community IPTV lists (world_ip_tv + iptv-org) …");
+            var info = await CommunityIptv.LoadAsync();
+            if (IsDisposed || Disposing) return;
+            if (info.Channels is { Count: > 0 })
+            {
+                _communityChannels = info.Channels;
+                var cacheNote = "";
+                if (info.Errors is { Count: > 0 })
+                    cacheNote = $"  ({info.Errors.Count} source warning(s))";
+                MergeChannelLists();
+                BuildLiveCategoryTree();
+                SetStatus($"Community lists loaded: {info.FromWorldIpTv:N0} from world_ip_tv + {info.FromIptvOrg:N0} from iptv-org = {info.Channels.Count:N0} channels{cacheNote}");
+            }
+            else
+            {
+                SetStatus("Community IPTV lists unavailable (offline and no cache) — portal channels only.");
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Community IPTV lists failed: " + ex.Message);
+        }
+        finally
+        {
+            _loadingCommunity = false;
+        }
+    }
+
+    /// <summary>Union of portal + community channels, de-duplicated. Portal
+    /// entries win: a station offered by both keeps the portal's playable
+    /// variant, and community duplicates (same name + same category) drop.</summary>
+    private void MergeChannelLists()
+    {
+        var merged = new List<Channel>(_portalChannels.Count + _communityChannels.Count);
+        var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var c in _portalChannels)
+        {
+            if (string.IsNullOrEmpty(c.ChannelCode)) continue;
+            if (!seenUrls.Add(c.ChannelCode + "|" + (c.DirectUrl ?? ""))) continue;
+            merged.Add(c);
+            if (!string.IsNullOrWhiteSpace(c.Name))
+                seenKeys.Add(c.Name.Trim().ToUpperInvariant() + "|" + (c.Category ?? "").Trim().ToUpperInvariant());
+        }
+
+        foreach (var c in _communityChannels)
+        {
+            if (string.IsNullOrEmpty(c.ChannelCode)) continue;
+            if (!seenUrls.Add(c.ChannelCode + "|" + (c.DirectUrl ?? ""))) continue;
+            var key = (c.Name ?? "").Trim().ToUpperInvariant() + "|" + (c.Category ?? "").Trim().ToUpperInvariant();
+            if (!seenKeys.Add(key)) continue;   // name+country already present (portal or community)
+            merged.Add(c);
+        }
+
+        _channels = merged;
     }
 
     private async Task LoadCdnAsync()
@@ -547,6 +634,12 @@ public sealed partial class MainForm : Form
     {
         if (string.IsNullOrWhiteSpace(iconUrl)) return "";
         if (_channelIconKeys.TryGetValue(iconUrl, out var key)) return key;
+
+        // Bound in-flight icon downloads. With the community lists merged in,
+        // "All" can hold 20k+ rows; fetching every logo would flood the logo
+        // hosts. Rows beyond the cap simply show no icon — drilling into a
+        // category re-runs the filter and retries their icons.
+        if (_channelIconPending.Count >= 400) return "";
 
         // Reserve a key immediately so the same URL isn't scheduled twice
         key = "i" + _channelIconKeys.Count.ToString();

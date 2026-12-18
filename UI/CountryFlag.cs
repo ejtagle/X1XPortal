@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using X1XPortalClient.Portal;
 
 namespace X1XPortalClient.UI;
 
@@ -69,6 +70,11 @@ public static class CountryFlag
             foreach (var n in names)
                 if (norm == n || norm.Contains(n))
                     return CodeToFlag(code);
+
+        // Community IPTV categories use English country names ("United States",
+        // "Argentina", …) — resolve them through the ISO name map and retry.
+        var code2 = CountryNames.CodeOf(norm);
+        if (code2 is not null) return CodeToFlag(code2);
         return "";
     }
 

@@ -17,6 +17,14 @@ modify, patch or repackage the original app in any way.
   session keep-alive via the heartbeat (`v5/heartbeat`), token rotation included.
 * **Live TV** — the full channel list (`v6/getLiveData`) with filter-as-you-type,
   channel details and **EPG** (`v3/getProgram`).
+* **Community IPTV lists** — in addition to the portal's channels, the Live TV
+  tab aggregates the public community lists
+  [Romaxa55/world_ip_tv](https://github.com/Romaxa55/world_ip_tv) and
+  [iptv-org/iptv](https://github.com/iptv-org/iptv). They are grouped under
+  their country categories (merged with the portal's own categories), shown
+  only once (de-duplicated by URL and by name), cached on disk for 12 hours,
+  and play with the same Play button / player as portal channels. See
+  "Community IPTV lists" below.
 * **Movies & Series** — the portal's home sections and column tree
   (`getHome`, `getNextColumns`, `v3/getColumnContents`), full detail records
   (`v4/getItemData`), posters, and text search across the catalogue
@@ -100,6 +108,41 @@ original app's trust-all TLS behaviour is mirrored by default (editable in
 `settings.json` → `AcceptAllCertificates`) because some of the portal's
 certificates do not validate against standard roots.
 
+## Community IPTV lists
+
+The Live TV tab merges two public community catalogues into the portal's own
+channel list, under their respective country categories:
+
+| Source | What is used |
+| --- | --- |
+| `Romaxa55/world_ip_tv` (`output/`) | one `{cc}.m3u` per country, `{cc}-{region}.m3u` subnational files, `int.m3u` |
+| `iptv-org/iptv` (`streams/`) | one `{cc}.m3u` per country, `{cc}_{provider}.m3u` provider subsets |
+
+Behaviour:
+
+* **Categories** — each file's country code is turned into its CLDR English
+  short name ("United States", "Russia", …) and used as the category, so
+  entries from both repos land in the same tree node as each other (and next
+  to the portal's own categories, e.g. "Mexico" / "México" stay distinct but
+  consistent). The file list of each repo is discovered from jsDelivr's
+  package listing, so new countries appear automatically.
+* **De-duplication** — a stream is listed once even if it appears in several
+  files or in both repos (exact URL match); the same station name within the
+  same country with different mirror URLs also collapses to one entry
+  (world_ip_tv's listing wins — its names carry quality information).
+* **Caching** — the merged catalogue is cached in
+  `%APPDATA%\X1XPortalClient\cache\` for 12 hours. If GitHub is unreachable
+  and no fresh copy exists, the last catalogue is served for up to 30 days.
+  *Data → Refresh everything (F5)* clears the cache and re-downloads.
+* **Playback** — community channels carry a direct stream URL and play with
+  the same Play button / mpv / VLC path as portal channels. Entries that
+  require specific HTTP headers (`#EXTVLCOPT:http-user-agent=…`,
+  `#EXTVLCOPT:http-referrer=…`) are routed through the app's local media
+  proxy, which attaches them and also handles HLS playlist rewriting.
+  A few entries are geo-blocked or intermittently offline — that is inherent
+  to these community lists; the stream combo shows the raw URL so it can be
+  copied elsewhere.
+
 ## Project layout
 
 ```
@@ -110,7 +153,10 @@ X1XPortalClient/
 ├── Portal/
 │   ├── PortalClient.cs          HTTP stack: encryption, headers, failover, endpoints
 │   ├── PortalModels.cs          request/response beans
-│   └── Session.cs               userId / userToken / portalCode session state
+│   ├── Session.cs               userId / userToken / portalCode session state
+│   ├── CommunityIptv.cs          world_ip_tv + iptv-org fetch, dedupe, disk cache
+│   ├── M3uEntry.cs               extended-M3U parser (EXTINF attrs, EXTVLCOPT headers)
+│   └── CountryNames.cs           alpha-2 → CLDR country names (category source)
 ├── PlaybackResolver.cs          CDN matching + candidate URL builder
 ├── VlcLauncher.cs               VLC discovery + launch
 ├── AppSettings.cs               %APPDATA% persistence

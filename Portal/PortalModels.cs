@@ -222,6 +222,24 @@ public sealed class Channel
 	/// <summary>Category name from the getNextColumns("masnew_live") list.
     /// Populated by PortalClient aggregation; NOT sent by the portal.</summary>
     public string? Category { get; set; }
+
+    /// <summary>Direct, fully-playable stream URL. Set for channels that come
+    /// from the community IPTV lists (world_ip_tv / iptv-org) instead of the
+    /// portal; null for regular portal channels, which resolve through
+    /// startPlayLive + the CDN template.</summary>
+    [JsonPropertyName("directUrl")] public string? DirectUrl { get; set; }
+
+    /// <summary>Extra HTTP headers (User-Agent / Referer from #EXTVLCOPT lines)
+    /// required by the community channel's stream host.</summary>
+    [JsonPropertyName("directHeaders")] public Dictionary<string, string>? DirectHeaders { get; set; }
+
+    /// <summary>Provenance marker: "community" for world_ip_tv / iptv-org
+    /// channels, null for portal channels.</summary>
+    [JsonPropertyName("source")] public string? Source { get; set; }
+
+    /// <summary>Convenience: this channel plays from a direct URL and never
+    /// needs the portal's CDN/playCode resolution.</summary>
+    [JsonIgnore] public bool IsDirect => !string.IsNullOrWhiteSpace(DirectUrl);
 }
 
 /// <summary>One playable variant of a live channel: playCode x license, bound to a CDN by tag.</summary>

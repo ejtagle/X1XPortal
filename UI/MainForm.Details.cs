@@ -67,31 +67,57 @@ public sealed partial class MainForm
         _cboSubtitle.Items.Clear();
         _cboStream.Items.Clear();
         _cboQuality.Items.Clear();
+
+        // ── community channel: direct URL, no portal metadata ──
+        if (c.IsDirect)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"Channel — {c.Name}");
+            sb.AppendLine($"source: {(c.Source == "community" ? "community list (world_ip_tv / iptv-org)" : c.Source)}   country: {c.Category}");
+            if (!string.IsNullOrEmpty(c.Quality)) sb.AppendLine($"quality: {c.Quality}");
+            if (!string.IsNullOrEmpty(c.SupportVideoType)) sb.AppendLine($"format: {c.SupportVideoType}");
+            if (!string.IsNullOrEmpty(c.Tags)) sb.AppendLine($"group: {c.Tags}");
+            if (c.DirectHeaders is { Count: > 0 })
+                sb.AppendLine($"requires headers: {string.Join(", ", c.DirectHeaders.Keys)}");
+            sb.AppendLine($"\r\nstream url:\r\n{c.DirectUrl}");
+            _txtInfo.Text = sb.ToString();
+
+            _cboQuality.Items.Add(new ComboItem<string>("direct stream", "direct"));
+            _cboQuality.SelectedIndex = 0;
+            SetStatus($"Selected community channel: {c.Name}");
+            var icon = ImageLoader.LoadAsync(
+                !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl, ct);
+            try { await icon; } catch { }
+            if (ct.IsCancellationRequested || IsDisposed) return;
+            if (icon.Status == TaskStatus.RanToCompletion && icon.Result is { } img) _pic.Image = img;
+            return;
+        }
+
         if (c.LiveAddressList is { Count: > 0 })
             foreach (var la in c.LiveAddressList)
                 _cboQuality.Items.Add(new ComboItem<LiveAddress>(LiveQualityLabel(la), la));
         if (_cboQuality.Items.Count > 0) _cboQuality.SelectedIndex = 0;
 
-        var sb = new StringBuilder();
-        sb.AppendLine($"Channel {c.ChannelNumber} — {c.Name}");
-        sb.AppendLine($"code: {c.ChannelCode}   quality: {c.Quality}   video: {c.SupportVideoType}");
-        if (!string.IsNullOrEmpty(c.Alias)) sb.AppendLine($"alias: {c.Alias}");
-        if (!string.IsNullOrEmpty(c.Tags)) sb.AppendLine($"tags: {c.Tags}");
-        if (c.Restricted is "1") sb.AppendLine("restricted: yes");
+        var sb2 = new StringBuilder();
+        sb2.AppendLine($"Channel {c.ChannelNumber} — {c.Name}");
+        sb2.AppendLine($"code: {c.ChannelCode}   quality: {c.Quality}   video: {c.SupportVideoType}");
+        if (!string.IsNullOrEmpty(c.Alias)) sb2.AppendLine($"alias: {c.Alias}");
+        if (!string.IsNullOrEmpty(c.Tags)) sb2.AppendLine($"tags: {c.Tags}");
+        if (c.Restricted is "1") sb2.AppendLine("restricted: yes");
         if (c.LiveAddressList is { Count: > 0 })
-            sb.AppendLine($"play variants: {c.LiveAddressList.Count} (playCode x license pairs)");
-        _txtInfo.Text = sb.ToString();
+            sb2.AppendLine($"play variants: {c.LiveAddressList.Count} (playCode x license pairs)");
+        _txtInfo.Text = sb2.ToString();
         SetStatus($"Selected channel: {c.Name}");
 
-        var icon = ImageLoader.LoadAsync(
+        var iconTask = ImageLoader.LoadAsync(
             !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl, ct);
         Task<EpgData?> epg;
         try { epg = _client.GetProgramAsync(c.ChannelCode ?? ""); }
         catch { epg = Task.FromResult<EpgData?>(null); }
-        try { await Task.WhenAll(icon, epg); } catch { }
+        try { await Task.WhenAll(iconTask, epg); } catch { }
         if (ct.IsCancellationRequested || IsDisposed) return;
 
-        if (icon.Status == TaskStatus.RanToCompletion && icon.Result is { } img) _pic.Image = img;
+        if (iconTask.Status == TaskStatus.RanToCompletion && iconTask.Result is { } img2) _pic.Image = img2;
         var epgData = epg.Status == TaskStatus.RanToCompletion ? epg.Result : null;
         if (epgData?.ProgramList is { Count: > 0 })
         {
@@ -106,6 +132,14 @@ public sealed partial class MainForm
         var q = string.IsNullOrWhiteSpace(la.Quality) ? "auto" : $"Q{la.Quality}";
         var ext = PlaybackResolver.GuessExtension(la.AvFormat);
         return $"{q} · {ext}{(string.IsNullOrEmpty(la.Tag) ? "" : $" · {la.Tag}")}";
+    }
+
+    /// <summary>Short source/format label for a community channel's stream combo.</summary>
+    private static string GuessCommunityLabel(Channel c)
+    {
+        var format = c.SupportVideoType is { Length: > 0 } ? c.SupportVideoType.ToUpperInvariant() : "HLS";
+        var quality = string.IsNullOrWhiteSpace(c.Quality) ? "" : $" · {c.Quality}";
+        return $"{format}{quality}";
     }
 
     /* ════════════════════════════ VOD assets ════════════════════════════ */
@@ -274,6 +308,21 @@ public sealed partial class MainForm
 
     private void OnQualityChanged()
     {
+        // ── community channel: the direct URL is the only "stream" ──
+        if (_currentChannel is { IsDirect: true } dc)
+        {
+            _cboStream.Items.Clear();
+            _currentCandidates.Clear();
+            var headers = dc.DirectHeaders is { Count: > 0 }
+                ? $" (headers: {string.Join(", ", dc.DirectHeaders.Keys)})"
+                : "";
+            _cboStream.Items.Add(new ComboItem<Candidate>(
+                $"community stream · {GuessCommunityLabel(dc)}{headers}",
+                new Candidate("community", dc.DirectUrl ?? "", dc.DirectUrl ?? "")));
+            if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
+            return;
+        }
+
         if (_currentChannel is { } ch && _cboQuality.SelectedItem is ComboItem<LiveAddress> la)
         {
             if (_client.Profile.Anonymous)
@@ -490,6 +539,39 @@ public sealed partial class MainForm
 
     private async Task PlayCurrentAsync()
     {
+        // ── community channel: direct URL, optionally through the local proxy
+        //    so per-entry headers (User-Agent / Referer) are honoured ──
+        if (_currentChannel is { IsDirect: true } dc && !string.IsNullOrEmpty(dc.DirectUrl))
+        {
+            try
+            {
+                var player = PlayerLauncher.EnsurePlayer(this, _settings);
+                if (player is null) return;
+
+                string playUrl = dc.DirectUrl!;
+                if (dc.DirectHeaders is { Count: > 0 })
+                {
+                    _mediaProxy ??= new MediaProxy();
+                    try { _mediaProxy.Start(); } catch { }
+                    var token = _mediaProxy.Add(dc.DirectUrl!, new Dictionary<string, string>(dc.DirectHeaders),
+                        0, "", isLive: true, is247: true);
+                    playUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
+                    SetStatus("Playing community channel via local proxy (custom headers): " + playUrl);
+                }
+                else
+                {
+                    SetStatus("Playing community channel: " + playUrl);
+                }
+                PlayerLauncher.Play(player, playUrl, DownloadSubtitleIfNeeded(), null, _settings, isLive: true);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not start playback:\n\n" + ex.Message, "Playback",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            return;
+        }
+
         if (_client.Profile.Anonymous && _currentChannel is { } ch && !string.IsNullOrEmpty(ch.ChannelCode))
         {
             try
@@ -672,7 +754,22 @@ public sealed partial class MainForm
     private void ShowPlaybackData()
     {
         var sb = new StringBuilder();
-        if (_currentChannel is { } ch)
+        if (_currentChannel is { IsDirect: true } dc)
+        {
+            sb.AppendLine("COMMUNITY CHANNEL (world_ip_tv / iptv-org)");
+            sb.AppendLine($"name: {dc.Name}");
+            sb.AppendLine($"country/category: {dc.Category}");
+            if (!string.IsNullOrEmpty(dc.Quality)) sb.AppendLine($"quality: {dc.Quality}");
+            if (!string.IsNullOrEmpty(dc.Tags)) sb.AppendLine($"group: {dc.Tags}");
+            sb.AppendLine($"\r\nurl:\r\n  {dc.DirectUrl}");
+            if (dc.DirectHeaders is { Count: > 0 })
+            {
+                sb.AppendLine("\r\nheaders:");
+                foreach (var h in dc.DirectHeaders)
+                    sb.AppendLine($"  {h.Key}: {h.Value}");
+            }
+        }
+        else if (_currentChannel is { } ch)
         {
             sb.AppendLine("LIVE CHANNEL");
             sb.AppendLine($"channelCode: {ch.ChannelCode}");
