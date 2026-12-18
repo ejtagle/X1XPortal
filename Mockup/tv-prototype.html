@@ -1,0 +1,2874 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Android TV Prototype — IPTV, Películas y Series (WebGL)</title>
+  <style>
+    :root {
+      --bg-deep: #070913;
+      --bg-surface: #0e1324;
+      --bg-card: #131a30;
+      --bg-card-hover: #131a30;
+      --accent-cyan: #22d3ee;
+      --accent-violet: #8b5cf6;
+      --accent-live: #ef4444;
+      --text-primary: #f8fafc;
+      --text-muted: #94a3b8;
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --sidebar-w: 76px;
+      --edge-cue-w: 14px;
+      --focus-dur: 800ms;
+      --focus-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 15% 12%, rgba(139, 92, 246, 0.16), transparent 42%),
+        radial-gradient(circle at 82% 20%, rgba(34, 211, 238, 0.14), transparent 45%),
+        var(--bg-deep);
+      color: var(--text-primary);
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    }
+
+    .tv-frame {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      padding: 22px 30px 24px 30px;
+      gap: 14px;
+    }
+
+    .tv-frame.fullscreen-player .top-bar,
+    .tv-frame.fullscreen-player .left-edge-cue,
+    .tv-frame.fullscreen-player .side-nav,
+    .tv-frame.fullscreen-player .help-strip,
+    .tv-frame.fullscreen-player .detail-left,
+    .tv-frame.fullscreen-player .detail-bottom,
+    .tv-frame.fullscreen-player .detail-header {
+      display: none !important;
+    }
+
+    .tv-frame.fullscreen-player {
+      padding: 0;
+      gap: 0;
+    }
+
+    .tv-frame.fullscreen-player .main-stage,
+    .tv-frame.fullscreen-player .vod-detail-stage,
+    .tv-frame.fullscreen-player .detail-main-grid,
+    .tv-frame.fullscreen-player .player-pane {
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 100vw;
+      height: 100vh;
+      max-height: 100vh;
+      border-radius: 0;
+      border: none;
+    }
+
+    /* TOP BAR */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 48px;
+      padding-left: calc(var(--edge-cue-w) + 8px);
+      transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 20;
+    }
+
+    .top-bar.shifted {
+      padding-left: calc(var(--sidebar-w) + 18px);
+    }
+
+    .top-left, .top-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .tv-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 14px;
+      border-radius: 999px;
+      background: rgba(19, 26, 48, 0.85);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .tv-btn.icon-only {
+      width: 40px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    .tv-btn.focused {
+      transform: scale(1.05);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .profile-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      padding: 0 14px 0 6px;
+      border-radius: 999px;
+      background: rgba(19, 26, 48, 0.85);
+      border: 1px solid var(--border-subtle);
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    .profile-chip.focused {
+      transform: scale(1.04);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-violet));
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 12px;
+      color: #050811;
+    }
+
+    .clock-status {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+      color: var(--text-muted);
+      margin-left: 4px;
+    }
+
+    .clock {
+      color: var(--text-primary);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* AUTO-HIDING LEFT SIDEBAR + TRANSLUCENT GLOW EDGE */
+    .left-edge-cue {
+      position: fixed;
+      left: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 26px;
+      height: 170px;
+      padding: 26px 8px;
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0.95;
+      z-index: 25;
+      cursor: pointer;
+      touch-action: none;
+    }
+
+    .left-edge-cue::before {
+      content: "";
+      width: 10px;
+      height: 118px;
+      border-radius: 999px;
+      background: linear-gradient(
+        180deg,
+        rgba(139, 92, 246, 0.15) 0%,
+        rgba(34, 211, 238, 0.85) 50%,
+        rgba(139, 92, 246, 0.15) 100%
+      );
+      box-shadow: 0 0 16px rgba(34, 211, 238, 0.45);
+    }
+
+    .left-edge-cue.hidden-cue {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .side-nav {
+      position: fixed;
+      left: 16px;
+      top: 50%;
+      transform: translate(-130%, -50%);
+      width: 60px;
+      padding: 10px 8px;
+      border-radius: 24px;
+      background: rgba(14, 19, 36, 0.92);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(34, 211, 238, 0.28);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65), inset 0 0 18px rgba(34, 211, 238, 0.08);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 30;
+    }
+
+    .side-nav.open {
+      transform: translate(0, -50%);
+    }
+
+    .nav-icon-btn {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-muted);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+
+    .nav-icon-btn.active-section {
+      color: var(--accent-cyan);
+      background: rgba(34, 211, 238, 0.12);
+      border-color: rgba(34, 211, 238, 0.35);
+    }
+
+    .nav-icon-btn.focused {
+      color: #fff;
+      transform: scale(1.08);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    /* MAIN CONTENT AREA */
+    .main-stage {
+      flex: 1;
+      min-height: 0;
+      padding-left: calc(var(--edge-cue-w) + 8px);
+      transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: visible;
+    }
+
+    .main-stage.shifted {
+      padding-left: calc(var(--sidebar-w) + 18px);
+    }
+
+    /* LIVE TV LAYOUT */
+    .category-pill-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 34px;
+    }
+
+    .breadcrumb-text {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .active-cat-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(139, 92, 246, 0.16);
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .count-badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(34, 211, 238, 0.16);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      color: var(--accent-cyan);
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .live-split {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 18px;
+      overflow: visible;
+    }
+
+    .live-left-cluster {
+      display: flex;
+      min-height: 0;
+      gap: 0;
+      overflow: visible;
+    }
+
+    .category-drawer {
+      width: 234px;
+      max-width: 234px;
+      opacity: 1;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 6px 14px 6px 6px;
+      transition:
+        width 460ms var(--focus-ease),
+        max-width 460ms var(--focus-ease),
+        opacity 320ms var(--focus-ease),
+        padding 460ms var(--focus-ease);
+    }
+
+    .category-drawer.collapsed {
+      width: 0;
+      max-width: 0;
+      opacity: 0;
+      padding: 6px 0;
+      pointer-events: none;
+    }
+
+    .category-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .category-item.active-cat {
+      border-color: rgba(139, 92, 246, 0.55);
+    }
+
+    .category-item.focused {
+      transform: scale(1.02);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .channel-pane {
+      width: 0;
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-height: 0;
+      transition:
+        width 460ms var(--focus-ease),
+        max-width 460ms var(--focus-ease),
+        opacity 360ms var(--focus-ease);
+    }
+
+    .channel-pane.expanded {
+      width: 390px;
+      max-width: 390px;
+      opacity: 1;
+      padding: 6px 10px 6px 6px;
+      overflow-y: visible;
+    }
+
+    .channel-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+      padding: 8px 10px;
+      scrollbar-width: none;
+    }
+
+    .channel-list::-webkit-scrollbar {
+      display: none;
+    }
+
+    .channel-row {
+      display: grid;
+      grid-template-columns: 42px 54px 1fr auto;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+    }
+
+    .channel-row.playing {
+      border-color: rgba(139, 92, 246, 0.55);
+    }
+
+    .channel-row.focused {
+      transform: scale(1.015);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .ch-num {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ch-logo {
+      padding: 4px 6px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 10px;
+      font-weight: 800;
+      text-align: center;
+      letter-spacing: 0.03em;
+    }
+
+    .ch-info {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .ch-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-violet));
+    }
+
+    .ch-meta-right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .live-badge {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(239, 68, 68, 0.2);
+      border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #fca5a5;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    .right-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+      padding: 6px;
+    }
+
+    .preview-box {
+      position: relative;
+      flex: 1.15;
+      min-height: 210px;
+      border-radius: 18px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #10253a, #171336);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .preview-pitch {
+      position: relative;
+      width: 86%;
+      height: 76%;
+      border-radius: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.28);
+      background: radial-gradient(circle at center, rgba(34, 197, 94, 0.28), rgba(21, 128, 61, 0.16));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .preview-pills {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      display: flex;
+      gap: 6px;
+    }
+
+    .mini-tag {
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(7, 9, 19, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .detail-card {
+      padding: 16px 18px;
+      border-radius: 18px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .action-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .action-btn {
+      padding: 9px 16px;
+      border-radius: 11px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .action-btn.primary {
+      background: linear-gradient(90deg, rgba(34, 211, 238, 0.25), rgba(139, 92, 246, 0.25));
+      border-color: rgba(34, 211, 238, 0.5);
+    }
+
+    .action-btn.focused {
+      transform: scale(1.04);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    /* VOD + WEBGL CYLINDER */
+    .vod-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .vod-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .vod-canvas-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      border-radius: 18px;
+      overflow: hidden;
+      background: rgba(10, 14, 28, 0.72);
+      border: 1px solid var(--border-subtle);
+    }
+
+    #webglCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    #webglCanvas:active {
+      cursor: grabbing;
+    }
+
+    .vod-hud {
+      position: absolute;
+      left: 18px;
+      right: 18px;
+      bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      pointer-events: none;
+      gap: 12px;
+    }
+
+    .selected-title-pill {
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: rgba(7, 9, 19, 0.82);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    /* IMMERSIVE FULL-SCREEN MOVIE / SERIES DETAIL VIEW */
+    .vod-detail-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      border-radius: 20px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      background: #05070e;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 22px 26px;
+      gap: 18px;
+    }
+
+    .detail-bg-poster {
+      position: absolute;
+      inset: 0;
+      width: 58%;
+      height: 100%;
+      z-index: 0;
+      pointer-events: none;
+    }
+
+    .detail-bg-poster::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(90deg, rgba(5, 7, 14, 0.25) 0%, rgba(5, 7, 14, 0.78) 62%, #05070e 100%),
+        linear-gradient(180deg, rgba(5, 7, 14, 0.65) 0%, rgba(5, 7, 14, 0.15) 45%, #05070e 100%);
+    }
+
+    .detail-header,
+    .detail-main-grid,
+    .detail-bottom {
+      position: relative;
+      z-index: 2;
+    }
+
+    .detail-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .detail-main-grid {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 24px;
+      align-items: center;
+    }
+
+    .detail-left {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      max-width: 600px;
+    }
+
+    .detail-title {
+      margin: 0;
+      font-size: 32px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .ratings-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .rating-pill {
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(19, 26, 48, 0.88);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      font-size: 12px;
+      font-weight: 700;
+      color: #e2e8f0;
+    }
+
+    .detail-synopsis {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: #cbd5e1;
+    }
+
+    .media-selectors {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+
+    .selector-btn {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(19, 26, 48, 0.9);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .selector-btn small {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .selector-btn strong {
+      font-size: 13px;
+      color: var(--accent-cyan);
+    }
+
+    .selector-btn.focused {
+      transform: scale(1.03);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .player-pane {
+      position: relative;
+      height: 100%;
+      min-height: 240px;
+      max-height: 360px;
+      border-radius: 18px;
+      overflow: hidden;
+      background: radial-gradient(circle at 30% 30%, rgba(34, 211, 238, 0.22), rgba(10, 14, 28, 0.96));
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 18px;
+      cursor: pointer;
+    }
+
+    .player-pane.focused {
+      transform: scale(1.02);
+      border-color: rgba(34, 211, 238, 0.95);
+    }
+
+    .player-center {
+      margin: auto;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .player-play-circle {
+      width: 62px;
+      height: 62px;
+      border-radius: 50%;
+      background: rgba(34, 211, 238, 0.2);
+      border: 2px solid var(--accent-cyan);
+      display: grid;
+      place-items: center;
+      font-size: 22px;
+    }
+
+    .player-bottom-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .detail-bottom {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .related-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      padding: 4px;
+    }
+
+    .related-card {
+      border-radius: 13px;
+      background: rgba(19, 26, 48, 0.92);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+    }
+
+    .related-card.focused {
+      transform: scale(1.03);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .related-thumb {
+      height: 68px;
+      padding: 8px 10px;
+      display: flex;
+      align-items: flex-end;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .related-title {
+      padding: 8px 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* HOME DASHBOARD */
+    .home-section-block {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .home-section-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      padding-left: 6px;
+    }
+
+    .home-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      padding: 6px;
+    }
+
+    .home-channels-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      padding: 6px;
+    }
+
+    .home-shortcuts-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      padding: 6px;
+    }
+
+    .home-shortcut-card {
+      padding: 13px 16px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .home-shortcut-card.focused {
+      transform: scale(1.03);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .vod-card-dom {
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+    }
+
+    .vod-card-dom.focused {
+      transform: scale(1.03);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    .vod-poster-mock {
+      height: 112px;
+      display: flex;
+      align-items: flex-end;
+      padding: 10px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .vod-card-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .vod-card-caption {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .vod-resume-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .home-ch-card {
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .home-ch-card.focused {
+      transform: scale(1.03);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    /* SEARCH & SETTINGS OVERLAYS */
+    .overlay-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 8, 17, 0.76);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 24px;
+    }
+
+    .overlay-backdrop.active {
+      display: flex;
+    }
+
+    .modal-panel {
+      width: min(760px, 94vw);
+      max-height: 86vh;
+      overflow-y: auto;
+      border-radius: 20px;
+      background: var(--bg-surface);
+      border: 1px solid rgba(34, 211, 238, 0.32);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .search-input-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: rgba(7, 9, 19, 0.85);
+      border: 1px solid var(--border-subtle);
+      font-size: 16px;
+    }
+
+    .search-query-val {
+      flex: 1;
+      font-weight: 600;
+      color: var(--accent-cyan);
+      min-height: 22px;
+    }
+
+    .dir-hints {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      font-size: 11px;
+    }
+
+    .dir-chip {
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: rgba(19, 26, 48, 0.9);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+    }
+
+    .dir-chip strong {
+      color: var(--text-primary);
+    }
+
+    .kbd-grid {
+      display: grid;
+      grid-template-columns: repeat(9, 1fr);
+      gap: 7px;
+      padding: 6px;
+    }
+
+    .key-cell {
+      height: 40px;
+      border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .key-cell.wide {
+      grid-column: span 2;
+    }
+
+    .key-cell.focused {
+      transform: scale(1.06);
+      border-color: rgba(34, 211, 238, 0.9);
+    }
+
+    /* GLOBAL ~800ms FOCUS TRANSITIONS */
+    .tv-btn,
+    .profile-chip,
+    .nav-icon-btn,
+    .category-item,
+    .channel-row,
+    .action-btn,
+    .selector-btn,
+    .player-pane,
+    .related-card,
+    .vod-card-dom,
+    .home-ch-card,
+    .home-shortcut-card,
+    .key-cell,
+    .left-edge-cue {
+      transition:
+        transform var(--focus-dur) var(--focus-ease),
+        background var(--focus-dur) var(--focus-ease),
+        border-color var(--focus-dur) var(--focus-ease),
+        opacity var(--focus-dur) var(--focus-ease);
+    }
+
+    /* NEON FOCUS RING WITH FEATHERED / FADING ENDS ON BOTH SIDES */
+    #focusRing {
+      position: fixed;
+      pointer-events: none;
+      z-index: 70;
+      opacity: 0;
+      overflow: visible;
+      transition:
+        left var(--focus-dur) var(--focus-ease),
+        top var(--focus-dur) var(--focus-ease),
+        width var(--focus-dur) var(--focus-ease),
+        height var(--focus-dur) var(--focus-ease),
+        opacity var(--focus-dur) var(--focus-ease);
+    }
+
+    #focusRing::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      padding: 2.5px;
+      background: linear-gradient(
+        90deg,
+        rgba(34, 211, 238, 0.04) 0%,
+        rgba(34, 211, 238, 0.95) 24%,
+        rgba(139, 92, 246, 0.95) 50%,
+        rgba(34, 211, 238, 0.95) 76%,
+        rgba(34, 211, 238, 0.04) 100%
+      );
+      -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      filter: drop-shadow(0 0 12px rgba(34, 211, 238, 0.72));
+    }
+
+    #focusRing::after {
+      content: "";
+      position: absolute;
+      inset: -10px -18px;
+      border-radius: 22px;
+      background: radial-gradient(
+        ellipse at center,
+        rgba(34, 211, 238, 0.24) 0%,
+        rgba(139, 92, 246, 0.12) 48%,
+        rgba(34, 211, 238, 0) 76%
+      );
+      -webkit-mask-image: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(0, 0, 0, 0.85) 22%,
+        #000 50%,
+        rgba(0, 0, 0, 0.85) 78%,
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(0, 0, 0, 0.85) 22%,
+        #000 50%,
+        rgba(0, 0, 0, 0.85) 78%,
+        transparent 100%
+      );
+      filter: blur(8px);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 28px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: rgba(14, 19, 36, 0.95);
+      border: 1px solid var(--accent-cyan);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: all 180ms ease;
+      z-index: 80;
+      pointer-events: none;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .help-strip {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div id="tvFrame" class="tv-frame">
+    <!-- TOP BAR -->
+    <header id="topBar" class="top-bar">
+      <div class="top-left">
+        <button id="btnHome" class="tv-btn icon-only focusable" data-zone="top" data-action="home" title="Home">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="top-right">
+        <button id="btnSearch" class="tv-btn focusable" data-zone="top" data-action="search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+            <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>
+          </svg>
+          <span>Buscar</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2.1">
+            <rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/>
+          </svg>
+        </button>
+
+        <button id="btnSettings" class="tv-btn icon-only focusable" data-zone="top" data-action="settings" title="Ajustes">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+
+        <div id="profileChip" class="profile-chip focusable" data-zone="top" data-action="profile">
+          <div class="avatar">C</div>
+          <span>Carlos</span>
+        </div>
+
+        <div class="clock-status">
+          <span id="clockLabel" class="clock">20:45</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/>
+          </svg>
+        </div>
+      </div>
+    </header>
+
+    <div id="leftEdgeCue" class="left-edge-cue" title="Abrir menú lateral" role="button" tabindex="-1"></div>
+
+    <nav id="sideNav" class="side-nav" aria-label="Secciones principales">
+      <button class="nav-icon-btn focusable" data-zone="sidebar" data-section="live" title="TV en vivo">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="2" y="5" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/>
+        </svg>
+      </button>
+      <button class="nav-icon-btn focusable" data-zone="sidebar" data-section="movies" title="Películas">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M4 11h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 11L2.5 6.5a1 1 0 0 1 .65-1.26l14-4.2a1 1 0 0 1 1.25.66L20 6"/><path d="M8 6l2 5"/><path d="M14 4l2 5"/>
+        </svg>
+      </button>
+      <button class="nav-icon-btn focusable" data-zone="sidebar" data-section="series" title="Series">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="7" width="18" height="12" rx="2"/><path d="M8 3l4 4 4-4"/>
+        </svg>
+      </button>
+    </nav>
+
+    <main id="mainStage" class="main-stage">
+      <!-- HOME VIEW -->
+      <section id="homeView" style="display:flex; flex-direction:column; gap:14px; flex:1; min-height:0; overflow-y:auto;">
+        <div class="vod-header">
+          <div class="vod-title-group">
+            <span class="active-cat-pill">HOME · CONTINUAR VIENDO</span>
+          </div>
+          <span class="breadcrumb-text">ATAJO DIRECTO A TU ACTIVIDAD</span>
+        </div>
+
+        <div class="home-section-block">
+          <div class="home-section-title">Seguir viendo · Películas y Series</div>
+          <div id="homeResumeGrid" class="home-grid"></div>
+        </div>
+
+        <div class="home-section-block">
+          <div class="home-section-title">Últimos canales vistos</div>
+          <div id="homeRecentChannelsGrid" class="home-channels-grid"></div>
+        </div>
+
+        <div class="home-section-block">
+          <div class="home-section-title">Acceso directo</div>
+          <div id="homeShortcutsGrid" class="home-shortcuts-grid"></div>
+        </div>
+      </section>
+
+      <!-- LIVE TV VIEW -->
+      <section id="liveView" class="live-split" style="display:none;">
+        <div class="live-left-cluster">
+          <aside id="categoryDrawer" class="category-drawer" aria-label="Categorías IPTV">
+            <div class="category-pill-bar">
+              <span class="breadcrumb-text">CATEGORÍAS</span>
+            </div>
+            <div id="categoryList" style="display:flex; flex-direction:column; gap:8px;"></div>
+          </aside>
+
+          <div id="channelPane" class="channel-pane">
+            <div class="category-pill-bar">
+              <span class="breadcrumb-text">TV EN VIVO &gt;</span>
+              <div class="active-cat-pill">
+                <span id="activeCatLabel">TODOS</span>
+                <span id="activeCatCount" class="count-badge">0 CANALES</span>
+              </div>
+            </div>
+            <div id="channelList" class="channel-list"></div>
+          </div>
+        </div>
+
+        <div class="right-pane">
+          <div class="preview-box">
+            <div class="preview-pills">
+              <span class="live-badge">● EN VIVO</span>
+              <span class="mini-tag">HD 1080p60</span>
+              <span class="mini-tag">Español</span>
+            </div>
+            <div class="preview-pitch">
+              <div id="previewChannelLabel" style="font-size:12px; color:#a7f3d0; font-weight:700;">TNT SPORTS HD · CANAL 103</div>
+              <div id="previewProgramTitle" style="font-size:18px; font-weight:700; text-align:center; padding:0 12px;">UEFA Champions League: Real Madrid vs AC Milan</div>
+            </div>
+          </div>
+
+          <div class="detail-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <strong id="detailProgramTitle" style="font-size:16px;">UEFA Champions League: Real Madrid vs AC Milan</strong>
+              <span id="favIndicator" class="count-badge" style="display:none;">★ FAVORITO</span>
+            </div>
+            <div id="detailProgramMeta" style="font-size:12.5px; color:var(--text-muted);">
+              Fase de Grupos · 20:00 – 22:15 · Mantén ENTER ~0.82s en un canal para alternar favorito
+            </div>
+            <div class="action-row">
+              <button id="btnFullscreen" class="action-btn primary focusable" data-zone="rightPane" data-action="fullscreen">▶ Pantalla completa</button>
+              <button id="btnToggleFav" class="action-btn focusable" data-zone="rightPane" data-action="fav">☆ Añadir a favoritos</button>
+            </div>
+            <div id="nextProgramText" style="font-size:12px; color:#67e8f9;">
+              Siguiente: Champions League Post-Partido (22:15)
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- MOVIES / SERIES WEBGL CYLINDER VIEW -->
+      <section id="vodView" style="display:none; flex-direction:column; gap:10px; flex:1; min-height:0;">
+        <div class="vod-header">
+          <div class="vod-title-group">
+            <span id="vodSectionBadge" class="active-cat-pill">PELÍCULAS · MÁS VISTAS</span>
+            <span id="vodFilterPill" class="count-badge" style="display:none;"></span>
+          </div>
+          <span id="vodModeHint" class="breadcrumb-text">MODO: CILINDRO 3D (ARRASTRAR / OK DETALLE · BACK VOLVER)</span>
+        </div>
+
+        <div class="vod-canvas-wrap">
+          <canvas id="webglCanvas"></canvas>
+          <div class="vod-hud">
+            <div id="vodActiveTitle" class="selected-title-pill">Seleccionado: Interstellar</div>
+            <div id="vodDetailBox" class="selected-title-pill" style="display:none; max-width:56%;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FULL-SCREEN IMMERSIVE MOVIE / SERIES DETAIL VIEW -->
+      <section id="vodDetailView" class="vod-detail-stage" style="display:none;">
+        <div id="detailBgPoster" class="detail-bg-poster"></div>
+
+        <div class="detail-header">
+          <div class="vod-title-group">
+            <span id="detailKindBadge" class="active-cat-pill">PELÍCULA</span>
+            <span id="detailYearBadge" class="count-badge">2014</span>
+          </div>
+          <button id="btnBackToCatalog" class="action-btn focusable" data-zone="detailBack">← Volver al catálogo</button>
+        </div>
+
+        <div class="detail-main-grid">
+          <div class="detail-left">
+            <h1 id="detailTitle" class="detail-title">Interstellar</h1>
+            <div id="detailRatings" class="ratings-row"></div>
+            <p id="detailSynopsis" class="detail-synopsis"></p>
+
+            <div class="action-row">
+              <button id="btnPlayDetail" class="action-btn primary focusable">▶ Reproducir</button>
+              <button id="btnFullscreenDetail" class="action-btn focusable">⛶ Pantalla completa</button>
+            </div>
+
+            <div class="media-selectors">
+              <button id="selLang" class="selector-btn focusable">
+                <small>Idioma</small>
+                <strong id="valLang">Español Latino</strong>
+              </button>
+              <button id="selSub" class="selector-btn focusable">
+                <small>Subtítulos</small>
+                <strong id="valSub">Español</strong>
+              </button>
+              <button id="selRes" class="selector-btn focusable">
+                <small>Resolución</small>
+                <strong id="valRes">4K HDR</strong>
+              </button>
+            </div>
+          </div>
+
+          <div id="detailPlayerPane" class="player-pane focusable" title="Pulsá OK para pantalla completa">
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px;">
+              <span class="live-badge">REPRODUCTOR</span>
+              <span id="playerMetaTag" class="mini-tag">4K HDR · Español Latino</span>
+            </div>
+            <div class="player-center">
+              <div id="playerPlayIcon" class="player-play-circle">▶</div>
+              <div id="playerStatusLabel" style="font-size:14px; font-weight:700;">Listo — OK para pantalla completa</div>
+            </div>
+            <div class="player-bottom-bar">
+              <div class="progress-track"><div id="playerProgressFill" class="progress-fill" style="width:68%;"></div></div>
+              <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted);">
+                <span id="playerResumeText">Continuar 68%</span>
+                <span>BACK: salir de pantalla completa</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="detailBottomRelated" class="detail-bottom" style="display:none;">
+          <div id="detailRelatedTitle" class="home-section-title">Títulos relacionados</div>
+          <div id="relatedSeriesStrip" class="related-strip"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="help-strip">
+      <span>Flechas / 0–9: canal directo · Touch/Mouse: arrastrar 3D &amp; borde izquierdo · OK: detalle / pantalla completa · BACK: volver</span>
+      <span id="stateDebug">Sección: HOME · Foco: homeResume</span>
+    </footer>
+
+    <div id="focusRing"></div>
+    <div id="toast" class="toast"></div>
+  </div>
+
+  <!-- SEARCH MODAL -->
+  <div id="searchModal" class="overlay-backdrop">
+    <div class="modal-panel">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong id="searchModalTitle">Búsqueda contextual</strong>
+        <button id="btnVoiceSim" class="action-btn focusable" data-zone="search" data-action="voice">🎤 Dictar por voz</button>
+      </div>
+      <div class="search-input-row">
+        <span>🔎</span>
+        <div id="searchQueryDisplay" class="search-query-val"></div>
+        <span id="searchMatchCount" class="count-badge">0 resultados</span>
+      </div>
+      <div class="dir-hints">
+        <div class="dir-chip"><strong>Long ↑:</strong> <span id="hintUp">-</span></div>
+        <div class="dir-chip"><strong>Long →:</strong> <span id="hintRight">-</span></div>
+        <div class="dir-chip"><strong>Long ←:</strong> <span id="hintLeft">Borrar palabra</span></div>
+        <div class="dir-chip"><strong>Long ↓ / Enter:</strong> <span id="hintDown">Espacio</span></div>
+      </div>
+      <div id="kbdGrid" class="kbd-grid"></div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div id="infoModal" class="overlay-backdrop">
+    <div id="infoModalContent" class="modal-panel"></div>
+  </div>
+
+  <script>
+    const CATEGORIES = [
+      { id: "todos", label: "Todos" },
+      { id: "favoritos", label: "Favoritos" },
+      { id: "deportes", label: "Deportes" },
+      { id: "noticias", label: "Noticias" },
+      { id: "cine", label: "Cine" },
+      { id: "infantil", label: "Infantil" }
+    ];
+
+    const CHANNELS = [
+      { id: 101, cat: "deportes", num: "101", logo: "ESPN HD", title: "SportsCenter En Vivo", prog: 70, ends: "Termina 21:30", next: "Fútbol 360 (21:30)", fav: true },
+      { id: 102, cat: "deportes", num: "102", logo: "ESPN2", title: "Fútbol: Premier League - Arsenal vs Chelsea", prog: 40, ends: "Termina 22:00", next: "Post Match Premier (22:00)", fav: false },
+      { id: 103, cat: "deportes", num: "103", logo: "TNT HD", title: "UEFA Champions League: Real Madrid vs AC Milan", prog: 50, ends: "Termina 22:15", next: "Champions League Post-Partido (22:15)", fav: true },
+      { id: 104, cat: "deportes", num: "104", logo: "DTV SP", title: "Tenis: ATP Masters 1000", prog: 70, ends: "Termina 23:00", next: "ATP Highlights (23:00)", fav: false },
+      { id: 201, cat: "noticias", num: "201", logo: "TN HD", title: "Edición Central 24/7", prog: 60, ends: "Termina 21:00", next: "El Pase (21:00)", fav: false },
+      { id: 202, cat: "noticias", num: "202", logo: "CNN INT", title: "World Sport & Markets", prog: 35, ends: "Termina 22:00", next: "Amanecer Global (22:00)", fav: false },
+      { id: 301, cat: "cine", num: "301", logo: "HBO HD", title: "Odisea Espacial en 4K", prog: 80, ends: "Termina 22:40", next: "Especial Detrás de Escena (22:40)", fav: true },
+      { id: 401, cat: "infantil", num: "401", logo: "NICK", title: "Aventuras en el Arrecife", prog: 45, ends: "Termina 21:15", next: "Laboratorio Loco (21:15)", fav: false }
+    ];
+
+    const LANGS = ["Español Latino", "English (Original)", "Español España"];
+    const SUBS = ["Español", "English", "Desactivados"];
+    const RES = ["4K HDR", "1080p", "720p"];
+
+    const MOVIES = [
+      { title: "Interstellar", year: "2014", imdb: "8.7", rt: "73%", progress: 68, resumeLabel: "1h 54m / 2h 49m", syn: "Un equipo de exploradores viaja a través de un agujero de gusano en el espacio para asegurar la supervivencia humana.", color: [0.14, 0.46, 0.78] },
+      { title: "Dune: Parte Dos", year: "2024", imdb: "8.5", rt: "92%", progress: 35, resumeLabel: "58m / 2h 46m", syn: "Paul Atreides se une a Chani y los Fremen mientras busca venganza contra los conspiradores que destruyeron a su familia.", color: [0.76, 0.42, 0.16] },
+      { title: "Blade Runner 2049", year: "2017", imdb: "8.0", rt: "88%", progress: 0, resumeLabel: "Nueva", syn: "Un nuevo blade runner descubre un secreto enterrado hace décadas que podría sumir a lo que queda de la sociedad en el caos.", color: [0.52, 0.22, 0.78] },
+      { title: "Arrival", year: "2016", imdb: "7.9", rt: "94%", progress: 0, resumeLabel: "Nueva", syn: "Una lingüista es convocada por el ejército cuando doce misteriosas naves extraterrestres aparecen en la Tierra.", color: [0.12, 0.62, 0.68] },
+      { title: "Mad Max: Fury Road", year: "2015", imdb: "8.1", rt: "97%", progress: 0, resumeLabel: "Nueva", syn: "En un desierto postapocalíptico, Max une fuerzas con Furiosa para huir de un señor de la guerra.", color: [0.82, 0.28, 0.22] },
+      { title: "Inception", year: "2010", imdb: "8.8", rt: "87%", progress: 0, resumeLabel: "Nueva", syn: "Un ladrón que roba secretos corporativos mediante tecnología de sueños recibe la misión inversa: implantar una idea.", color: [0.22, 0.34, 0.74] },
+      { title: "The Martian", year: "2015", imdb: "8.0", rt: "91%", progress: 0, resumeLabel: "Nueva", syn: "Un astronauta queda varado en Marte tras una tormenta y debe usar su ingenio para sobrevivir y pedir rescate.", color: [0.72, 0.32, 0.18] },
+      { title: "Heat", year: "1995", imdb: "8.3", rt: "86%", progress: 0, resumeLabel: "Nueva", syn: "Un detective obsesivo y un ladrón meticuloso chocan en Los Ángeles en un duelo de estrategia y lealtad.", color: [0.18, 0.54, 0.62] }
+    ];
+
+    const SERIES = [
+      { title: "Severance", year: "2022–", imdb: "8.7", rt: "97%", progress: 74, resumeLabel: "T1 E3 · 38m", isSeries: true, syn: "Empleados de Lumon aceptan someterse a un procedimiento quirúrgico para separar sus recuerdos laborales de los personales.", color: [0.16, 0.68, 0.74] },
+      { title: "Dark", year: "2017–2020", imdb: "8.7", rt: "95%", progress: 42, resumeLabel: "T1 E2 · 22m", isSeries: true, syn: "La desaparición de dos niños expone los secretos y la conexión generacional entre cuatro familias de Winden.", color: [0.46, 0.22, 0.72] },
+      { title: "Andor", year: "2022–", imdb: "8.5", rt: "96%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Cassian Andor descubre cómo puede marcar la diferencia frente a la creciente opresión del Imperio.", color: [0.74, 0.36, 0.18] },
+      { title: "Silo", year: "2023–", imdb: "8.1", rt: "88%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Diez mil personas viven en un silo subterráneo gigante protegido de un mundo exterior tóxico y misterioso.", color: [0.22, 0.56, 0.44] },
+      { title: "Mr. Robot", year: "2015–2019", imdb: "8.5", rt: "94%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Un joven ingeniero de seguridad cibernética es reclutado por un misterioso anarquista para derribar corporaciones.", color: [0.68, 0.18, 0.36] },
+      { title: "Foundation", year: "2021–", imdb: "7.6", rt: "78%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Un grupo de exiliados busca salvar la civilización y reconstruir el conocimiento frente a la caída del Imperio.", color: [0.24, 0.38, 0.78] }
+    ];
+
+    const HOME_SHORTCUTS = [
+      { label: "TV en vivo · Todos", section: "live", catId: "todos" },
+      { label: "Canales Favoritos", section: "live", catId: "favoritos" },
+      { label: "Catálogo Películas", section: "movies" },
+      { label: "Catálogo Series", section: "series" }
+    ];
+
+    const state = {
+      section: "home",
+      prevSectionBeforeDetail: "movies",
+      detailItem: null,
+      detailPlaying: false,
+      detailFullscreen: false,
+      langIdx: 0,
+      subIdx: 0,
+      resIdx: 0,
+      relatedIdx: 0,
+      sidebarOpen: false,
+      zone: "homeResume",
+      homeResumeIdx: 0,
+      homeChannelIdx: 0,
+      homeShortcutIdx: 0,
+      recentChannelIds: [103, 101, 301],
+      categoryIdx: 0,
+      activeCategoryId: null,
+      channelIdx: 0,
+      playingChannelIdx: 2,
+      rightActionIdx: 0,
+      topIdx: 0,
+      sidebarIdx: 0,
+      vodIdx: 0,
+      cylinder3D: true,
+      searchQuery: "",
+      kbdIdx: 0
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove("show"), 1800);
+    }
+
+    function updateClock() {
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      $("clockLabel").textContent = `${hh}:${mm}`;
+    }
+    updateClock();
+    setInterval(updateClock, 15000);
+
+    function recordRecentChannel(chId) {
+      state.recentChannelIds = [chId, ...state.recentChannelIds.filter(id => id !== chId)].slice(0, 6);
+    }
+
+    let sidebarCloseTimer = null;
+    function setSidebarOpen(open) {
+      clearTimeout(sidebarCloseTimer);
+      state.sidebarOpen = open;
+      $("sideNav").classList.toggle("open", open);
+      $("leftEdgeCue").classList.toggle("hidden-cue", open);
+      $("topBar").classList.toggle("shifted", open);
+      $("mainStage").classList.toggle("shifted", open);
+      if (open) {
+        const secMap = { live: 0, movies: 1, series: 2 };
+        if (state.section in secMap) state.sidebarIdx = secMap[state.section];
+      }
+      updateDebug();
+      scheduleFocusSync();
+    }
+
+    function scheduleSidebarClose(delay = 260) {
+      clearTimeout(sidebarCloseTimer);
+      sidebarCloseTimer = setTimeout(() => {
+        if (!state.sidebarOpen) return;
+        const nav = $("sideNav");
+        const cue = $("leftEdgeCue");
+        if (nav.matches(":hover") || cue.matches(":hover")) return;
+        setSidebarOpen(false);
+        if (state.zone === "sidebar") {
+          if (state.section === "home") state.zone = "homeResume";
+          else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+          else if (state.section === "movies" || state.section === "series") state.zone = "vod";
+          renderFocusStates();
+        }
+      }, delay);
+    }
+
+    function setDetailFullscreen(fs) {
+      state.detailFullscreen = fs;
+      $("tvFrame").classList.toggle("fullscreen-player", fs);
+      if (fs) {
+        state.detailPlaying = true;
+        state.zone = "detailPlayer";
+        $("playerPlayIcon").textContent = "❚❚";
+        $("playerStatusLabel").textContent = "Reproduciendo en pantalla completa · BACK para salir";
+      } else {
+        $("playerPlayIcon").textContent = state.detailPlaying ? "❚❚" : "▶";
+        $("playerStatusLabel").textContent = state.detailPlaying ? "Reproduciendo · OK para pantalla completa" : "Listo · OK para pantalla completa";
+      }
+      scheduleFocusSync();
+    }
+
+    function getSimilarMovies(targetItem) {
+      const tokens = (targetItem.title || "").toLowerCase().split(/\W+/).filter(Boolean);
+      const others = MOVIES.filter(m => m.title !== targetItem.title);
+      const scored = others.map(m => {
+        const mTokens = m.title.toLowerCase().split(/\W+/).filter(Boolean);
+        const overlap = tokens.filter(t => mTokens.includes(t)).length;
+        return { item: m, overlap };
+      });
+      scored.sort((a, b) => b.overlap - a.overlap);
+      return scored.slice(0, 4).map(s => s.item);
+    }
+
+    function openImmersiveDetail(item, fromSection) {
+      state.prevSectionBeforeDetail = fromSection || state.section;
+      state.detailItem = item;
+      state.detailPlaying = false;
+      state.detailFullscreen = false;
+      state.relatedIdx = 0;
+      state.section = "detail";
+      state.zone = "detailPlay";
+      setSidebarOpen(false);
+      $("tvFrame").classList.remove("fullscreen-player");
+
+      $("homeView").style.display = "none";
+      $("liveView").style.display = "none";
+      $("vodView").style.display = "none";
+      $("vodDetailView").style.display = "flex";
+
+      const isSeries = Boolean(item.isSeries);
+      const [r, g, b] = (item.color || [0.2, 0.4, 0.7]).map(v => Math.round(v * 255));
+      $("detailBgPoster").style.background = `radial-gradient(circle at 38% 36%, rgba(${r},${g},${b},0.72), rgba(5,7,14,0.98) 76%)`;
+      $("detailKindBadge").textContent = isSeries ? "SERIE" : "PELÍCULA";
+      $("detailYearBadge").textContent = item.year || "2025";
+      $("detailTitle").textContent = item.title;
+      $("detailSynopsis").textContent = item.syn;
+      $("detailRatings").innerHTML = `
+        <span class="rating-pill">★ IMDb ${item.imdb || "8.4"}</span>
+        <span class="rating-pill">🍅 ${item.rt || "90%"}</span>
+        <span class="rating-pill">DOLBY VISION</span>
+      `;
+      $("playerProgressFill").style.width = `${item.progress || 12}%`;
+      $("playerResumeText").textContent = item.progress ? `${item.resumeLabel} (${item.progress}%)` : "Inicio";
+      $("playerPlayIcon").textContent = "▶";
+      $("playerStatusLabel").textContent = "Listo · OK en reproductor para pantalla completa";
+
+      const relatedWrap = $("detailBottomRelated");
+      const relatedStrip = $("relatedSeriesStrip");
+      const rel = isSeries
+        ? SERIES.filter(s => s.title !== item.title).slice(0, 4)
+        : getSimilarMovies(item);
+
+      $("detailRelatedTitle").textContent = isSeries
+        ? "Otras partes y series relacionadas"
+        : "Títulos similares";
+
+      relatedWrap.style.display = rel.length ? "flex" : "none";
+      relatedStrip.innerHTML = "";
+      rel.forEach((relItem, i) => {
+        const [rr, gg, bb] = relItem.color.map(v => Math.round(v * 255));
+        const card = document.createElement("div");
+        card.className = "related-card focusable" + (state.zone === "detailRelated" && state.relatedIdx === i ? " focused" : "");
+        card.innerHTML = `
+          <div class="related-thumb" style="background:linear-gradient(135deg, rgba(${rr},${gg},${bb},0.78), rgba(10,14,28,0.95));">${isSeries ? "SERIE" : "PELÍCULA"}</div>
+          <div class="related-title">${relItem.title}</div>
+        `;
+        card.addEventListener("click", () => {
+          state.relatedIdx = i;
+          state.zone = "detailRelated";
+          openImmersiveDetail({ ...relItem, isSeries }, state.prevSectionBeforeDetail);
+        });
+        relatedStrip.appendChild(card);
+      });
+
+      syncDetailSelectors();
+      renderFocusStates();
+    }
+
+    function syncDetailSelectors() {
+      $("valLang").textContent = LANGS[state.langIdx];
+      $("valSub").textContent = SUBS[state.subIdx];
+      $("valRes").textContent = RES[state.resIdx];
+      $("playerMetaTag").textContent = `${RES[state.resIdx]} · ${LANGS[state.langIdx]}`;
+    }
+
+    function getCategoryCount(catId) {
+      if (catId === "todos") return CHANNELS.length;
+      if (catId === "favoritos") return CHANNELS.filter(ch => ch.fav).length;
+      return CHANNELS.filter(ch => ch.cat === catId).length;
+    }
+
+    function getFilteredChannels() {
+      if (!state.activeCategoryId || state.activeCategoryId === "todos") return CHANNELS;
+      if (state.activeCategoryId === "favoritos") return CHANNELS.filter(ch => ch.fav);
+      return CHANNELS.filter(ch => ch.cat === state.activeCategoryId);
+    }
+
+    function getCurrentVodList() {
+      const base = state.section === "series" ? SERIES : MOVIES;
+      const q = state.searchQuery.trim().toLowerCase();
+      if (!q) return base;
+      return base.filter(item => item.title.toLowerCase().includes(q));
+    }
+
+    function getCandidates() {
+      const list = getCurrentVodList();
+      const q = state.searchQuery.trim().toLowerCase();
+      const matches = list.filter(item => item.title.toLowerCase().startsWith(q));
+      return {
+        c1: matches[0]?.title || list[0]?.title || "A",
+        c2: matches[1]?.title || list[1]?.title || "E"
+      };
+    }
+
+    function getHomeResumeItems() {
+      return [
+        { ...MOVIES[0], isSeries: false, badge: "PELÍCULA" },
+        { ...MOVIES[1], isSeries: false, badge: "PELÍCULA" },
+        { ...SERIES[0], isSeries: true, badge: "SERIE" },
+        { ...SERIES[1], isSeries: true, badge: "SERIE" }
+      ];
+    }
+
+    function renderHome() {
+      const resumeItems = getHomeResumeItems();
+      const resumeGrid = $("homeResumeGrid");
+      resumeGrid.innerHTML = "";
+      resumeItems.forEach((it, i) => {
+        const card = document.createElement("div");
+        card.className = "vod-card-dom focusable" + (state.zone === "homeResume" && state.homeResumeIdx === i ? " focused" : "");
+        const [r, g, b] = it.color.map(v => Math.round(v * 255));
+        card.innerHTML = `
+          <div class="vod-poster-mock" style="background: linear-gradient(135deg, rgba(${r},${g},${b},0.65), rgba(14,19,36,0.95));">${it.badge}</div>
+          <div class="vod-card-body">
+            <div class="vod-card-caption">${it.title}</div>
+            <div class="progress-track"><div class="progress-fill" style="width:${it.progress}%;"></div></div>
+            <div class="vod-resume-meta"><span>${it.resumeLabel}</span><span>${it.progress}%</span></div>
+          </div>
+        `;
+        card.addEventListener("click", () => {
+          state.homeResumeIdx = i;
+          state.zone = "homeResume";
+          openImmersiveDetail(it, "home");
+        });
+        resumeGrid.appendChild(card);
+      });
+
+      const recentChs = state.recentChannelIds
+        .map(id => CHANNELS.find(c => c.id === id))
+        .filter(Boolean)
+        .slice(0, 3);
+      const chGrid = $("homeRecentChannelsGrid");
+      chGrid.innerHTML = "";
+      recentChs.forEach((ch, i) => {
+        const card = document.createElement("div");
+        card.className = "home-ch-card focusable" + (state.zone === "homeChannels" && state.homeChannelIdx === i ? " focused" : "");
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span class="ch-logo">${ch.logo} · ${ch.num}</span>
+            <span class="live-badge">${ch.fav ? "★ EN VIVO" : "EN VIVO"}</span>
+          </div>
+          <div class="ch-title">${ch.title}</div>
+          <div class="progress-track"><div class="progress-fill" style="width:${ch.prog}%;"></div></div>
+          <div class="vod-resume-meta"><span>${ch.ends}</span><span>${ch.prog}%</span></div>
+        `;
+        card.addEventListener("click", () => {
+          state.homeChannelIdx = i;
+          state.playingChannelIdx = CHANNELS.findIndex(c => c.id === ch.id);
+          recordRecentChannel(ch.id);
+          switchSection("live");
+          selectCategoryById("todos");
+        });
+        chGrid.appendChild(card);
+      });
+
+      const scGrid = $("homeShortcutsGrid");
+      scGrid.innerHTML = "";
+      HOME_SHORTCUTS.forEach((sc, i) => {
+        const card = document.createElement("div");
+        card.className = "home-shortcut-card focusable" + (state.zone === "homeShortcuts" && state.homeShortcutIdx === i ? " focused" : "");
+        card.innerHTML = `<span>${sc.label}</span><span style="color:var(--accent-cyan);">→</span>`;
+        card.addEventListener("click", () => {
+          state.homeShortcutIdx = i;
+          if (sc.section === "live") { switchSection("live"); selectCategoryById(sc.catId); }
+          else switchSection(sc.section);
+        });
+        scGrid.appendChild(card);
+      });
+    }
+
+    function renderCategories() {
+      const catList = $("categoryList");
+      catList.innerHTML = "";
+      CATEGORIES.forEach((cat, idx) => {
+        const count = getCategoryCount(cat.id);
+        const item = document.createElement("div");
+        item.className = "category-item focusable";
+        if (state.activeCategoryId === cat.id) item.classList.add("active-cat");
+        if (state.zone === "categories" && idx === state.categoryIdx) item.classList.add("focused");
+        item.innerHTML = `<span>${cat.id === "favoritos" ? "★ " : ""}${cat.label}</span><span class="count-badge">${count}</span>`;
+        item.addEventListener("click", () => {
+          state.zone = "categories";
+          selectCategory(idx);
+        });
+        catList.appendChild(item);
+      });
+    }
+
+    function selectCategoryById(catId) {
+      selectCategory(Math.max(0, CATEGORIES.findIndex(c => c.id === catId)));
+    }
+
+    function selectCategory(idx) {
+      const cat = CATEGORIES[idx] || CATEGORIES[0];
+      state.categoryIdx = idx;
+      state.activeCategoryId = cat.id;
+      state.channelIdx = 0;
+      state.zone = "channelList";
+      syncLiveDrawerState();
+      renderChannelList();
+      renderFocusStates();
+      showToast(cat.id === "todos" ? "Mostrando todos los canales" : `Categoría: ${cat.label}`);
+    }
+
+    function returnToCategories() {
+      state.activeCategoryId = null;
+      state.zone = "categories";
+      syncLiveDrawerState();
+      renderCategories();
+      renderFocusStates();
+    }
+
+    function syncLiveDrawerState() {
+      const isExpanded = Boolean(state.activeCategoryId);
+      $("categoryDrawer").classList.toggle("collapsed", isExpanded);
+      $("channelPane").classList.toggle("expanded", isExpanded);
+    }
+
+    function renderChannelList() {
+      const filtered = getFilteredChannels();
+      const catObj = CATEGORIES.find(c => c.id === state.activeCategoryId) || CATEGORIES[0];
+      $("activeCatLabel").textContent = catObj.label.toUpperCase();
+      $("activeCatCount").textContent = `${filtered.length} CANALES`;
+
+      const container = $("channelList");
+      container.innerHTML = "";
+
+      if (!filtered.length) {
+        const empty = document.createElement("div");
+        empty.className = "channel-row";
+        empty.style.gridTemplateColumns = "1fr";
+        empty.textContent = "No hay canales en Favoritos todavía. Usá ENTER largo (~0.82s) en un canal para marcarlo.";
+        container.appendChild(empty);
+      } else {
+        filtered.forEach((ch, idx) => {
+          const row = document.createElement("div");
+          row.className = "channel-row focusable";
+          if (ch.id === CHANNELS[state.playingChannelIdx]?.id) row.classList.add("playing");
+          if (state.zone === "channelList" && idx === state.channelIdx) row.classList.add("focused");
+          row.innerHTML = `
+            <span class="ch-num">${ch.num}</span>
+            <span class="ch-logo">${ch.logo}</span>
+            <div class="ch-info">
+              <div class="ch-title">${ch.title}${ch.fav ? " ★" : ""}</div>
+              <div class="progress-track"><div class="progress-fill" style="width:${ch.prog}%"></div></div>
+            </div>
+            <div class="ch-meta-right">
+              <span class="live-badge">EN VIVO</span>
+              <span class="ch-prog-text">${ch.prog}% · ${ch.ends}</span>
+            </div>
+          `;
+          row.addEventListener("click", () => {
+            state.channelIdx = idx;
+            state.zone = "channelList";
+            state.playingChannelIdx = CHANNELS.findIndex(c => c.id === ch.id);
+            recordRecentChannel(ch.id);
+            renderFocusStates();
+            showToast(`Reproduciendo Canal ${ch.num}`);
+          });
+          container.appendChild(row);
+        });
+      }
+
+      const active = CHANNELS[state.playingChannelIdx] || filtered[0] || CHANNELS[0];
+      $("previewChannelLabel").textContent = `${active.logo} · CANAL ${active.num}`;
+      $("previewProgramTitle").textContent = active.title;
+      $("detailProgramTitle").textContent = active.title;
+      $("detailProgramMeta").textContent = `Canal ${active.num} (${active.logo}) · ${active.ends} · Enter largo (~0.82s) alterna favorito`;
+      $("nextProgramText").textContent = `Siguiente: ${active.next}`;
+      $("favIndicator").style.display = active.fav ? "inline-flex" : "none";
+      $("btnToggleFav").textContent = active.fav ? "★ Quitar de favoritos" : "☆ Añadir a favoritos";
+
+      const focusedRow = container.children[state.channelIdx];
+      if (focusedRow) focusedRow.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+
+    function getFocusedTargetElement() {
+      if (state.zone === "search") return $("kbdGrid").children[state.kbdIdx] || null;
+      if (state.zone === "categories") return $("categoryList").children[state.categoryIdx] || null;
+      if (state.zone === "homeResume") return $("homeResumeGrid").children[state.homeResumeIdx] || null;
+      if (state.zone === "homeChannels") return $("homeRecentChannelsGrid").children[state.homeChannelIdx] || null;
+      if (state.zone === "homeShortcuts") return $("homeShortcutsGrid").children[state.homeShortcutIdx] || null;
+      if (state.zone === "detailBack") return $("btnBackToCatalog");
+      if (state.zone === "detailPlay") return $("btnPlayDetail");
+      if (state.zone === "detailFs") return $("btnFullscreenDetail");
+      if (state.zone === "detailLang") return $("selLang");
+      if (state.zone === "detailSub") return $("selSub");
+      if (state.zone === "detailRes") return $("selRes");
+      if (state.zone === "detailPlayer") return $("detailPlayerPane");
+      if (state.zone === "detailRelated") return $("relatedSeriesStrip").children[state.relatedIdx] || null;
+      return document.querySelector(".focusable.focused, .modal-focus.focused");
+    }
+
+    function syncFocusRing() {
+      const ring = $("focusRing");
+      if (!ring) return;
+      if (state.detailFullscreen || state.zone === "vod") {
+        ring.style.opacity = "0";
+        return;
+      }
+      const target = getFocusedTargetElement();
+      if (!target) {
+        ring.style.opacity = "0";
+        return;
+      }
+      const r = target.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) {
+        ring.style.opacity = "0";
+        return;
+      }
+      const cs = getComputedStyle(target);
+      const pad = 4;
+      ring.style.left = `${Math.round(r.left - pad)}px`;
+      ring.style.top = `${Math.round(r.top - pad)}px`;
+      ring.style.width = `${Math.round(r.width + pad * 2)}px`;
+      ring.style.height = `${Math.round(r.height + pad * 2)}px`;
+      ring.style.borderRadius = cs.borderRadius || "14px";
+      ring.style.opacity = "1";
+    }
+
+    let focusSyncRaf = 0;
+    let focusSyncTimeout = 0;
+    function scheduleFocusSync() {
+      cancelAnimationFrame(focusSyncRaf);
+      clearTimeout(focusSyncTimeout);
+      focusSyncRaf = requestAnimationFrame(() => {
+        syncFocusRing();
+        requestAnimationFrame(syncFocusRing);
+      });
+      focusSyncTimeout = setTimeout(syncFocusRing, 260);
+    }
+
+    function renderFocusStates() {
+      document.querySelectorAll(".focusable").forEach(el => el.classList.remove("focused"));
+
+      const topEls = [$("btnHome"), $("btnSearch"), $("btnSettings"), $("profileChip")];
+      if (state.zone === "top" && topEls[state.topIdx]) topEls[state.topIdx].classList.add("focused");
+
+      const sideEls = Array.from(document.querySelectorAll("#sideNav .nav-icon-btn"));
+      sideEls.forEach((el, i) => {
+        const map = ["live", "movies", "series"];
+        el.classList.toggle("active-section", map[i] === state.section);
+        if (state.zone === "sidebar" && i === state.sidebarIdx) el.classList.add("focused");
+      });
+
+      const rightEls = [$("btnFullscreen"), $("btnToggleFav")];
+      if (state.zone === "rightPane" && rightEls[state.rightActionIdx]) rightEls[state.rightActionIdx].classList.add("focused");
+
+      if (state.section === "home") renderHome();
+      else if (state.section === "live") {
+        renderCategories();
+        if (state.activeCategoryId) renderChannelList();
+      } else if (state.section === "detail") {
+        const target = getFocusedTargetElement();
+        if (target && target.classList.contains("focusable")) target.classList.add("focused");
+      }
+
+      updateDebug();
+      scheduleFocusSync();
+    }
+
+    function switchSection(sec) {
+      state.section = sec;
+      state.vodIdx = 0;
+      orbitCol = 0;
+      orbitRow = 0;
+      orbitVelCol = 0;
+      orbitVelRow = 0;
+      state.detailFullscreen = false;
+      $("tvFrame").classList.remove("fullscreen-player");
+      setSidebarOpen(false);
+
+      $("homeView").style.display = sec === "home" ? "flex" : "none";
+      $("liveView").style.display = sec === "live" ? "grid" : "none";
+      $("vodView").style.display = (sec === "movies" || sec === "series") ? "flex" : "none";
+      $("vodDetailView").style.display = "none";
+
+      if (sec === "home") state.zone = "homeResume";
+      else if (sec === "live") {
+        state.activeCategoryId = null;
+        state.categoryIdx = 0;
+        state.zone = "categories";
+        syncLiveDrawerState();
+      } else if (sec === "movies" || sec === "series") {
+        state.zone = "vod";
+        updateVodHeader();
+      }
+      renderFocusStates();
+    }
+
+    function updateVodHeader() {
+      const isSeries = state.section === "series";
+      $("vodSectionBadge").textContent = isSeries ? "SERIES · MÁS VISTAS" : "PELÍCULAS · MÁS VISTAS";
+      const q = state.searchQuery.trim();
+      if (q) {
+        $("vodFilterPill").style.display = "inline-flex";
+        $("vodFilterPill").textContent = `FILTRO: "${q}"`;
+      } else {
+        $("vodFilterPill").style.display = "none";
+      }
+      $("vodModeHint").textContent = state.cylinder3D
+        ? "MODO: CILINDRO 3D (ARRASTRAR / OK DETALLE · BACK VOLVER)"
+        : "MODO: GRILLA PLANA (ARRASTRAR / OK DETALLE · BACK VOLVER)";
+
+      const list = getCurrentVodList();
+      const item = list[state.vodIdx] || list[0];
+      $("vodActiveTitle").textContent = item ? `${isSeries ? "Serie" : "Película"}: ${item.title}` : "Sin resultados";
+      $("vodDetailBox").style.display = "none";
+    }
+
+    function updateDebug() {
+      $("stateDebug").textContent = `Sección: ${state.section.toUpperCase()} · Foco: ${state.zone}`;
+    }
+
+    /* NUMERIC CHANNEL ZAPPING */
+    const numZap = { buffer: "", timer: null };
+
+    function handleNumericChannelKey(digit) {
+      numZap.buffer = (numZap.buffer + digit).slice(-4);
+      clearTimeout(numZap.timer);
+      showToast(`Canal ${numZap.buffer}_`);
+
+      numZap.timer = setTimeout(() => {
+        const targetNum = numZap.buffer;
+        numZap.buffer = "";
+
+        const idx = CHANNELS.findIndex(c => c.num === targetNum || String(c.id) === targetNum);
+        if (idx === -1) {
+          showToast(`Canal ${targetNum} no encontrado`);
+          return;
+        }
+
+        const ch = CHANNELS[idx];
+        state.playingChannelIdx = idx;
+        recordRecentChannel(ch.id);
+
+        if (state.section !== "live") switchSection("live");
+        selectCategoryById("todos");
+
+        const filtered = getFilteredChannels();
+        const fIdx = filtered.findIndex(c => c.id === ch.id);
+        if (fIdx >= 0) {
+          state.channelIdx = fIdx;
+          state.zone = "channelList";
+          renderFocusStates();
+        }
+        showToast(`En vivo · ${ch.num} ${ch.logo}`);
+      }, 900);
+    }
+
+    /* SEARCH MODAL */
+    const KEYS = [..."ABCDEFGHIJKLMNÑOPQRSTUVWXYZ", "⌫", "␣", "LIMPIAR"];
+
+    function openSearchModal() {
+      clearTimeout(holdTimer);
+      holdKey = null;
+      holdTriggered = false;
+      state.zone = "search";
+      state.kbdIdx = 0;
+      $("searchModalTitle").textContent = `Búsqueda en ${state.section === "series" ? "Series" : state.section === "movies" ? "Películas" : "TV en vivo"}`;
+      $("searchModal").classList.add("active");
+      renderKeyboard();
+    }
+
+    function closeSearchModal() {
+      $("searchModal").classList.remove("active");
+      if (state.section === "home") state.zone = "homeResume";
+      else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+      else state.zone = "vod";
+      if (state.section === "movies" || state.section === "series") {
+        state.vodIdx = 0;
+        updateVodHeader();
+      }
+      renderFocusStates();
+    }
+
+    function renderKeyboard() {
+      const { c1, c2 } = getCandidates();
+      $("hintUp").textContent = c1;
+      $("hintRight").textContent = c2;
+      $("searchQueryDisplay").textContent = state.searchQuery || "(escribe o dicta...)";
+      const list = getCurrentVodList();
+      $("searchMatchCount").textContent = `${list.length} resultados`;
+      const grid = $("kbdGrid");
+      if (grid.children.length !== KEYS.length) {
+        grid.innerHTML = "";
+        KEYS.forEach((k, idx) => {
+          const cell = document.createElement("div");
+          cell.className = "key-cell" + (k === "LIMPIAR" ? " wide" : "");
+          cell.textContent = k;
+          cell.addEventListener("click", () => {
+            state.kbdIdx = idx;
+            applyKeyShort(k);
+          });
+          grid.appendChild(cell);
+        });
+      }
+      Array.from(grid.children).forEach((cell, idx) => cell.classList.toggle("focused", idx === state.kbdIdx));
+      scheduleFocusSync();
+    }
+
+    function applyKeyShort(key) {
+      if (key === "⌫") state.searchQuery = state.searchQuery.slice(0, -1);
+      else if (key === "␣") state.searchQuery += " ";
+      else if (key === "LIMPIAR") state.searchQuery = "";
+      else state.searchQuery += key;
+      renderKeyboard();
+      if (state.section === "movies" || state.section === "series") updateVodHeader();
+    }
+
+    function deleteLastWord() {
+      const trimmed = state.searchQuery.trimEnd();
+      const idx = trimmed.lastIndexOf(" ");
+      state.searchQuery = idx === -1 ? "" : trimmed.slice(0, idx + 1);
+      renderKeyboard();
+      showToast("Última palabra borrada");
+    }
+
+    function openSettingsModal() {
+      state.zone = "modal";
+      $("infoModalContent").innerHTML = `
+        <h2 style="margin:0;">Ajustes · Perfil Carlos</h2>
+        <p style="margin:0; color:var(--text-muted);">Preferencia de vista VOD con WebGL:</p>
+        <div class="action-row">
+          <button class="action-btn primary modal-focus" id="toggleCylBtn">
+            Vista actual: ${state.cylinder3D ? "Cilindro 3D (curvo)" : "Grilla plana"} — Cambiar
+          </button>
+          <button class="action-btn modal-focus" onclick="closeInfoModal()">Cerrar</button>
+        </div>
+      `;
+      $("infoModal").classList.add("active");
+      $("toggleCylBtn").addEventListener("click", () => {
+        state.cylinder3D = !state.cylinder3D;
+        updateVodHeader();
+        showToast(state.cylinder3D ? "Modo Cilindro 3D activado" : "Modo Grilla Plana activado");
+        closeInfoModal();
+      });
+      scheduleFocusSync();
+    }
+
+    function closeInfoModal() {
+      $("infoModal").classList.remove("active");
+      if (state.section === "home") state.zone = "homeResume";
+      else if (state.section === "series" || state.section === "movies") state.zone = "vod";
+      else state.zone = "channelList";
+      renderFocusStates();
+    }
+
+    /* SHORT VS LONG PRESS */
+    const LONG_PRESS_MS = 820;
+    let holdKey = null;
+    let holdTimer = null;
+    let holdTriggered = false;
+
+    function triggerShortPress(key) {
+      if (state.zone === "modal") {
+        if (key === "Enter") $("toggleCylBtn")?.click();
+        else if (key === "Escape" || key === "Backspace") closeInfoModal();
+        return;
+      }
+
+      if (state.zone === "search") {
+        if (key === "Escape") { closeSearchModal(); return; }
+        if (key === "Backspace") { applyKeyShort("⌫"); return; }
+        const cols = 9;
+        if (key === "ArrowRight") state.kbdIdx = (state.kbdIdx + 1) % KEYS.length;
+        else if (key === "ArrowLeft") state.kbdIdx = (state.kbdIdx - 1 + KEYS.length) % KEYS.length;
+        else if (key === "ArrowDown") state.kbdIdx = Math.min(KEYS.length - 1, state.kbdIdx + cols);
+        else if (key === "ArrowUp") state.kbdIdx = Math.max(0, state.kbdIdx - cols);
+        else if (key === "Enter") applyKeyShort(KEYS[state.kbdIdx]);
+        renderKeyboard();
+        return;
+      }
+
+      if (key === "Escape" || key === "Backspace") {
+        if (state.detailFullscreen) { setDetailFullscreen(false); return; }
+        if (state.section === "detail") { switchSection(state.prevSectionBeforeDetail); return; }
+        if (state.sidebarOpen) {
+          setSidebarOpen(false);
+          if (state.section === "home") state.zone = "homeResume";
+          else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+          else state.zone = "vod";
+          renderFocusStates();
+          return;
+        }
+        if (state.section === "live" && state.activeCategoryId) { returnToCategories(); return; }
+        if (state.section !== "home") { switchSection("home"); return; }
+      }
+
+      if (state.section === "detail") {
+        const relCount = state.detailItem?.isSeries
+          ? Math.min(4, SERIES.filter(s => s.title !== state.detailItem.title).length)
+          : Math.min(4, getSimilarMovies(state.detailItem || MOVIES[0]).length);
+        if (key === "ArrowRight") {
+          if (state.zone === "detailPlay") state.zone = "detailFs";
+          else if (state.zone === "detailFs") state.zone = "detailPlayer";
+          else if (state.zone === "detailLang") state.zone = "detailSub";
+          else if (state.zone === "detailSub") state.zone = "detailRes";
+          else if (state.zone === "detailRes") state.zone = "detailPlayer";
+          else if (state.zone === "detailRelated") state.relatedIdx = Math.min(Math.max(0, relCount - 1), state.relatedIdx + 1);
+        } else if (key === "ArrowLeft") {
+          if (state.zone === "detailPlayer") state.zone = "detailFs";
+          else if (state.zone === "detailFs") state.zone = "detailPlay";
+          else if (state.zone === "detailRes") state.zone = "detailSub";
+          else if (state.zone === "detailSub") state.zone = "detailLang";
+          else if (state.zone === "detailRelated") state.relatedIdx = Math.max(0, state.relatedIdx - 1);
+        } else if (key === "ArrowDown") {
+          if (state.zone === "detailBack") state.zone = "detailPlay";
+          else if (state.zone === "detailPlay" || state.zone === "detailFs") state.zone = "detailLang";
+          else if (state.zone === "detailLang" || state.zone === "detailSub" || state.zone === "detailRes" || state.zone === "detailPlayer") {
+            if (relCount > 0) state.zone = "detailRelated";
+          }
+        } else if (key === "ArrowUp") {
+          if (state.zone === "detailRelated") state.zone = "detailLang";
+          else if (state.zone === "detailLang" || state.zone === "detailSub" || state.zone === "detailRes") state.zone = "detailPlay";
+          else if (state.zone === "detailPlay" || state.zone === "detailFs" || state.zone === "detailPlayer") state.zone = "detailBack";
+        } else if (key === "Enter") {
+          if (state.zone === "detailBack") { switchSection(state.prevSectionBeforeDetail); return; }
+          if (state.zone === "detailPlay") {
+            state.detailPlaying = !state.detailPlaying;
+            $("playerPlayIcon").textContent = state.detailPlaying ? "❚❚" : "▶";
+            $("playerStatusLabel").textContent = state.detailPlaying ? "Reproduciendo" : "Pausado";
+            showToast(state.detailPlaying ? `Reproduciendo ${state.detailItem.title}` : "Pausado");
+          } else if (state.zone === "detailFs" || state.zone === "detailPlayer") {
+            setDetailFullscreen(!state.detailFullscreen);
+            return;
+          } else if (state.zone === "detailLang") {
+            state.langIdx = (state.langIdx + 1) % LANGS.length;
+            syncDetailSelectors();
+            showToast(`Idioma: ${LANGS[state.langIdx]}`);
+          } else if (state.zone === "detailSub") {
+            state.subIdx = (state.subIdx + 1) % SUBS.length;
+            syncDetailSelectors();
+            showToast(`Subtítulos: ${SUBS[state.subIdx]}`);
+          } else if (state.zone === "detailRes") {
+            state.resIdx = (state.resIdx + 1) % RES.length;
+            syncDetailSelectors();
+            showToast(`Resolución: ${RES[state.resIdx]}`);
+          } else if (state.zone === "detailRelated") {
+            const isSeries = Boolean(state.detailItem?.isSeries);
+            const rel = isSeries
+              ? SERIES.filter(s => s.title !== state.detailItem.title).slice(0, 4)
+              : getSimilarMovies(state.detailItem);
+            if (rel[state.relatedIdx]) openImmersiveDetail({ ...rel[state.relatedIdx], isSeries }, state.prevSectionBeforeDetail);
+            return;
+          }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "top") {
+        if (key === "ArrowRight") state.topIdx = Math.min(3, state.topIdx + 1);
+        else if (key === "ArrowLeft") {
+          if (state.topIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.topIdx -= 1;
+        } else if (key === "ArrowDown") {
+          if (state.section === "home") state.zone = "homeResume";
+          else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+          else state.zone = "vod";
+        } else if (key === "Enter") {
+          if (state.topIdx === 0) switchSection("home");
+          else if (state.topIdx === 1) openSearchModal();
+          else if (state.topIdx === 2) openSettingsModal();
+          else if (state.topIdx === 3) showToast("Perfil activo: Carlos");
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "sidebar") {
+        if (key === "ArrowDown") state.sidebarIdx = Math.min(2, state.sidebarIdx + 1);
+        else if (key === "ArrowUp") state.sidebarIdx = Math.max(0, state.sidebarIdx - 1);
+        else if (key === "ArrowRight" || key === "Enter") switchSection(["live", "movies", "series"][state.sidebarIdx]);
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "homeResume") {
+        if (key === "ArrowRight") state.homeResumeIdx = Math.min(3, state.homeResumeIdx + 1);
+        else if (key === "ArrowLeft") {
+          if (state.homeResumeIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.homeResumeIdx -= 1;
+        } else if (key === "ArrowDown") { state.zone = "homeChannels"; state.homeChannelIdx = 0; }
+        else if (key === "ArrowUp") state.zone = "top";
+        else if (key === "Enter") { openImmersiveDetail(getHomeResumeItems()[state.homeResumeIdx], "home"); return; }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "homeChannels") {
+        if (key === "ArrowRight") state.homeChannelIdx = Math.min(2, state.homeChannelIdx + 1);
+        else if (key === "ArrowLeft") {
+          if (state.homeChannelIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.homeChannelIdx -= 1;
+        } else if (key === "ArrowDown") { state.zone = "homeShortcuts"; state.homeShortcutIdx = 0; }
+        else if (key === "ArrowUp") state.zone = "homeResume";
+        else if (key === "Enter") {
+          const idx = CHANNELS.findIndex(c => c.id === state.recentChannelIds[state.homeChannelIdx]);
+          if (idx >= 0) {
+            state.playingChannelIdx = idx;
+            recordRecentChannel(CHANNELS[idx].id);
+            switchSection("live");
+            selectCategoryById("todos");
+            return;
+          }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "homeShortcuts") {
+        if (key === "ArrowRight") state.homeShortcutIdx = Math.min(3, state.homeShortcutIdx + 1);
+        else if (key === "ArrowLeft") {
+          if (state.homeShortcutIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.homeShortcutIdx -= 1;
+        } else if (key === "ArrowUp") state.zone = "homeChannels";
+        else if (key === "Enter") {
+          const sc = HOME_SHORTCUTS[state.homeShortcutIdx];
+          if (sc.section === "live") { switchSection("live"); selectCategoryById(sc.catId); return; }
+          switchSection(sc.section);
+          return;
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "categories") {
+        if (key === "ArrowDown") state.categoryIdx = Math.min(CATEGORIES.length - 1, state.categoryIdx + 1);
+        else if (key === "ArrowUp") { if (state.categoryIdx === 0) state.zone = "top"; else state.categoryIdx -= 1; }
+        else if (key === "ArrowLeft") { setSidebarOpen(true); state.zone = "sidebar"; }
+        else if (key === "Enter" || key === "ArrowRight") { selectCategory(state.categoryIdx); return; }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "channelList") {
+        const filtered = getFilteredChannels();
+        if (key === "ArrowDown") state.channelIdx = Math.min(Math.max(0, filtered.length - 1), state.channelIdx + 1);
+        else if (key === "ArrowUp") { if (state.channelIdx === 0) state.zone = "top"; else state.channelIdx -= 1; }
+        else if (key === "ArrowRight") { state.zone = "rightPane"; state.rightActionIdx = 0; }
+        else if (key === "ArrowLeft") { returnToCategories(); return; }
+        else if (key === "Enter") {
+          const picked = filtered[state.channelIdx];
+          if (picked) {
+            state.playingChannelIdx = CHANNELS.findIndex(c => c.id === picked.id);
+            recordRecentChannel(picked.id);
+            showToast(`Reproduciendo Canal ${picked.num}`);
+          }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "rightPane") {
+        if (key === "ArrowLeft") state.zone = "channelList";
+        else if (key === "ArrowRight") state.rightActionIdx = Math.min(1, state.rightActionIdx + 1);
+        else if (key === "ArrowUp") state.zone = "top";
+        else if (key === "Enter") {
+          const ch = CHANNELS[state.playingChannelIdx];
+          if (state.rightActionIdx === 0) showToast(`Pantalla completa · ${ch.title}`);
+          else { ch.fav = !ch.fav; showToast(ch.fav ? `★ ${ch.logo} añadido a favoritos` : `Quitado de favoritos`); }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "vod") {
+        const list = getCurrentVodList();
+        const cols = 4;
+        if (key === "ArrowRight") { if (list.length) state.vodIdx = (state.vodIdx + 1) % list.length; }
+        else if (key === "ArrowLeft") {
+          if (state.vodIdx % cols === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.vodIdx = Math.max(0, state.vodIdx - 1);
+        } else if (key === "ArrowDown") { if (list.length) state.vodIdx = Math.min(list.length - 1, state.vodIdx + cols); }
+        else if (key === "ArrowUp") {
+          if (state.vodIdx < cols) state.zone = "top";
+          else state.vodIdx = Math.max(0, state.vodIdx - cols);
+        } else if (key === "Enter") {
+          const item = list[state.vodIdx];
+          if (item) {
+            openImmersiveDetail({ ...item, isSeries: state.section === "series" }, state.section);
+            return;
+          }
+        }
+        updateVodHeader();
+        renderFocusStates();
+      }
+    }
+
+    function triggerLongPress(key) {
+      holdTriggered = true;
+      if (state.zone === "channelList" && key === "Enter") {
+        const filtered = getFilteredChannels();
+        const picked = filtered[state.channelIdx];
+        if (picked) {
+          picked.fav = !picked.fav;
+          renderCategories();
+          renderChannelList();
+          showToast(picked.fav ? `Long Enter · ★ ${picked.logo} agregado a favoritos` : `Long Enter · ${picked.logo} quitado de favoritos`);
+        }
+        return;
+      }
+      if (state.zone === "search") {
+        const { c1, c2 } = getCandidates();
+        if (key === "ArrowUp") { state.searchQuery = c1; renderKeyboard(); showToast(`Long ↑ · Candidato: ${c1}`); }
+        else if (key === "ArrowRight") { state.searchQuery = c2; renderKeyboard(); showToast(`Long → · Candidato: ${c2}`); }
+        else if (key === "ArrowLeft" || key === "Backspace") deleteLastWord();
+        else if (key === "ArrowDown" || key === "Enter") { state.searchQuery += " "; renderKeyboard(); showToast("Long ↓/Enter · Espacio insertado"); }
+      }
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // Entrada directa de letras, espacio, borrar y escape en el modal de búsqueda
+      if (state.zone === "search") {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeSearchModal();
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          applyKeyShort("⌫");
+          return;
+        }
+        if (e.key === " ") {
+          e.preventDefault();
+          applyKeyShort("␣");
+          return;
+        }
+        const letter = e.key.toUpperCase();
+        if (/^[A-ZÑ]$/.test(letter)) {
+          e.preventDefault();
+          const idx = KEYS.indexOf(letter);
+          if (idx !== -1) state.kbdIdx = idx;
+          applyKeyShort(letter);
+          return;
+        }
+      }
+
+      // Zapping numérico en IPTV (fuera de búsqueda)
+      if (state.zone !== "search" && /^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handleNumericChannelKey(e.key);
+        return;
+      }
+
+      const valid = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "Backspace"];
+      if (!valid.includes(e.key)) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      holdKey = e.key;
+      holdTriggered = false;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => { if (holdKey === e.key) triggerLongPress(e.key); }, LONG_PRESS_MS);
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.key !== holdKey) return;
+      clearTimeout(holdTimer);
+      const wasLong = holdTriggered;
+      holdKey = null;
+      holdTriggered = false;
+      if (!wasLong) triggerShortPress(e.key);
+    });
+
+    ["sideNav", "categoryDrawer", "channelPane", "topBar", "mainStage"].forEach(id => {
+      $(id)?.addEventListener("transitionend", syncFocusRing);
+    });
+    window.addEventListener("resize", scheduleFocusSync);
+
+    /* SIDEBAR TOUCH / MOUSE ACCESS */
+    const leftEdgeCue = $("leftEdgeCue");
+    const sideNav = $("sideNav");
+
+    leftEdgeCue.addEventListener("pointerenter", () => {
+      setSidebarOpen(true);
+      state.zone = "sidebar";
+      renderFocusStates();
+    });
+    leftEdgeCue.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      setSidebarOpen(true);
+      state.zone = "sidebar";
+      renderFocusStates();
+    });
+    leftEdgeCue.addEventListener("pointerleave", () => scheduleSidebarClose(260));
+
+    window.addEventListener("pointermove", (e) => {
+      if (state.detailFullscreen || state.section === "detail") return;
+      if (e.pointerType === "mouse" && e.clientX <= 12 && !state.sidebarOpen) {
+        setSidebarOpen(true);
+        state.zone = "sidebar";
+        renderFocusStates();
+      }
+    });
+
+    sideNav.addEventListener("pointerenter", () => clearTimeout(sidebarCloseTimer));
+    sideNav.addEventListener("pointerleave", () => scheduleSidebarClose(280));
+
+    document.querySelectorAll("#sideNav .nav-icon-btn").forEach((btn, idx) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.sidebarIdx = idx;
+        const sec = btn.dataset.section;
+        if (sec) switchSection(sec);
+      });
+    });
+
+    $("tvFrame").addEventListener("pointerdown", (e) => {
+      if (!state.sidebarOpen) return;
+      if (sideNav.contains(e.target) || leftEdgeCue.contains(e.target)) return;
+      setSidebarOpen(false);
+      if (state.zone === "sidebar") {
+        if (state.section === "home") state.zone = "homeResume";
+        else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+        else if (state.section === "movies" || state.section === "series") state.zone = "vod";
+        renderFocusStates();
+      }
+    });
+
+    $("btnBackToCatalog").addEventListener("click", () => {
+      state.zone = "detailBack";
+      switchSection(state.prevSectionBeforeDetail);
+    });
+    $("btnPlayDetail").addEventListener("click", () => {
+      state.zone = "detailPlay";
+      state.detailPlaying = !state.detailPlaying;
+      $("playerPlayIcon").textContent = state.detailPlaying ? "❚❚" : "▶";
+      $("playerStatusLabel").textContent = state.detailPlaying ? "Reproduciendo" : "Pausado";
+      renderFocusStates();
+    });
+    $("btnFullscreenDetail").addEventListener("click", () => {
+      state.zone = "detailFs";
+      setDetailFullscreen(!state.detailFullscreen);
+    });
+    $("detailPlayerPane").addEventListener("click", () => {
+      state.zone = "detailPlayer";
+      setDetailFullscreen(!state.detailFullscreen);
+    });
+    $("selLang").addEventListener("click", () => { state.zone = "detailLang"; state.langIdx = (state.langIdx + 1) % LANGS.length; syncDetailSelectors(); renderFocusStates(); });
+    $("selSub").addEventListener("click", () => { state.zone = "detailSub"; state.subIdx = (state.subIdx + 1) % SUBS.length; syncDetailSelectors(); renderFocusStates(); });
+    $("selRes").addEventListener("click", () => { state.zone = "detailRes"; state.resIdx = (state.resIdx + 1) % RES.length; syncDetailSelectors(); renderFocusStates(); });
+
+    $("btnVoiceSim").addEventListener("click", () => {
+      const list = getCurrentVodList();
+      state.searchQuery = (list[0]?.title || "Interstellar").split(" ")[0];
+      renderKeyboard();
+      updateVodHeader();
+      showToast(`Voz reconocida: "${state.searchQuery}"`);
+    });
+    $("btnHome").addEventListener("click", () => switchSection("home"));
+    $("btnSearch").addEventListener("click", () => openSearchModal());
+    $("btnSettings").addEventListener("click", () => openSettingsModal());
+    $("profileChip").addEventListener("click", () => {
+      state.zone = "top";
+      state.topIdx = 3;
+      renderFocusStates();
+      showToast("Perfil activo: Carlos");
+    });
+
+    /* WEBGL CYLINDER RENDERER + TOUCH/MOUSE DRAG */
+    const canvas = $("webglCanvas");
+    const gl = canvas.getContext("webgl", { antialias: true, alpha: true });
+
+    const VS = `
+      attribute vec2 aPos;
+      attribute vec2 aUv;
+      uniform mat4 uProj;
+      uniform mat4 uModel;
+      varying vec2 vUv;
+      void main() {
+        vUv = aUv;
+        gl_Position = uProj * uModel * vec4(aPos, 0.0, 1.0);
+      }
+    `;
+
+    const FS = `
+      precision mediump float;
+      uniform vec3 uColor;
+      uniform float uSelected;
+      uniform float uFlat;
+      varying vec2 vUv;
+      void main() {
+        float posterBand = step(0.24, vUv.y);
+        vec3 posterCol = mix(uColor * 0.45, uColor * 1.15, vUv.y) + vec3(0.06, 0.14, 0.22) * (1.0 - vUv.y);
+        vec3 titleBarCol = vec3(0.06, 0.08, 0.16);
+        vec3 baseCol = mix(titleBarCol, posterCol, posterBand);
+
+        float horizFade = smoothstep(0.0, 0.28, vUv.x) * smoothstep(1.0, 0.72, vUv.x);
+        float edgeDistX = min(vUv.x, 1.0 - vUv.x);
+        float edgeDistY = min(vUv.y, 1.0 - vUv.y);
+        float borderBand = (1.0 - smoothstep(0.0, 0.032, edgeDistX)) + (1.0 - smoothstep(0.0, 0.026, edgeDistY));
+        borderBand = clamp(borderBand, 0.0, 1.0);
+
+        float glowBand = (1.0 - smoothstep(0.0, 0.12, min(edgeDistX, edgeDistY))) * horizFade;
+        vec3 neonCol = mix(vec3(0.13, 0.83, 0.93), vec3(0.55, 0.36, 0.96), vUv.x);
+
+        float borderStrength = borderBand * mix(0.18, 1.0, uSelected) * (0.25 + 0.75 * horizFade);
+        float glowStrength = glowBand * uSelected * 0.38;
+
+        vec3 finalCol = baseCol + neonCol * (borderStrength + glowStrength);
+        gl_FragColor = vec4(finalCol, 0.97);
+      }
+    `;
+
+    function compileShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+
+    let program, posLoc, uvLoc, uProjLoc, uModelLoc, uColorLoc, uSelLoc, uFlatLoc, quadBuf;
+    if (gl) {
+      program = gl.createProgram();
+      gl.attachShader(program, compileShader(gl.VERTEX_SHADER, VS));
+      gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(program);
+      gl.useProgram(program);
+
+      posLoc = gl.getAttribLocation(program, "aPos");
+      uvLoc = gl.getAttribLocation(program, "aUv");
+      uProjLoc = gl.getUniformLocation(program, "uProj");
+      uModelLoc = gl.getUniformLocation(program, "uModel");
+      uColorLoc = gl.getUniformLocation(program, "uColor");
+      uSelLoc = gl.getUniformLocation(program, "uSelected");
+      uFlatLoc = gl.getUniformLocation(program, "uFlat");
+
+      const verts = new Float32Array([
+        -0.5, -0.5, 0.0, 0.0,
+         0.5, -0.5, 1.0, 0.0,
+        -0.5,  0.5, 0.0, 1.0,
+         0.5,  0.5, 1.0, 1.0
+      ]);
+      quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    }
+
+    function perspective(fovRad, aspect, near, far) {
+      const f = 1.0 / Math.tan(fovRad / 2);
+      const nf = 1 / (near - far);
+      return new Float32Array([
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (far + near) * nf, -1,
+        0, 0, 2 * far * near * nf, 0
+      ]);
+    }
+
+    function buildModelMatrix(tx, ty, tz, rotY, sx, sy) {
+      const c = Math.cos(rotY);
+      const s = Math.sin(rotY);
+      return new Float32Array([
+        c * sx, 0, -s * sx, 0,
+        0, sy, 0, 0,
+        s, 0, c, 0,
+        tx, ty, tz, 1
+      ]);
+    }
+
+    let orbitCol = 0;
+    let orbitRow = 0;
+    let orbitVelCol = 0;
+    let orbitVelRow = 0;
+    let lastFrameTime = performance.now();
+    const focusWeights = new Map();
+    const FOCUS_FADE_SEC = 0.8;
+
+    const drag3D = {
+      active: false,
+      pointerId: null,
+      lastX: 0,
+      movedDist: 0,
+      lastTime: 0
+    };
+
+    canvas.addEventListener("pointerdown", (e) => {
+      if (state.section !== "movies" && state.section !== "series") return;
+      drag3D.active = true;
+      drag3D.pointerId = e.pointerId;
+      drag3D.lastX = e.clientX;
+      drag3D.movedDist = 0;
+      drag3D.lastTime = performance.now();
+      orbitVelCol = 0;
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!drag3D.active || e.pointerId !== drag3D.pointerId) return;
+      const now = performance.now();
+      const dt = Math.max(0.008, (now - drag3D.lastTime) / 1000);
+      const dx = e.clientX - drag3D.lastX;
+      drag3D.movedDist += Math.abs(dx);
+
+      const deltaCols = -dx / 135;
+      orbitCol += deltaCols;
+      orbitVelCol = deltaCols / dt;
+
+      const list = getCurrentVodList();
+      const cols = 4;
+      if (list.length) {
+        const rowOffset = Math.floor(state.vodIdx / cols) * cols;
+        const approxCol = Math.max(0, Math.min(cols - 1, Math.round(orbitCol)));
+        const approxIdx = Math.min(list.length - 1, rowOffset + approxCol);
+        if (approxIdx !== state.vodIdx) {
+          state.vodIdx = approxIdx;
+          updateVodHeader();
+        }
+      }
+
+      drag3D.lastX = e.clientX;
+      drag3D.lastTime = now;
+    });
+
+    function endDrag3D(e) {
+      if (!drag3D.active || e.pointerId !== drag3D.pointerId) return;
+      drag3D.active = false;
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+
+      const list = getCurrentVodList();
+      if (!list.length) return;
+
+      if (drag3D.movedDist < 10) {
+        const item = list[state.vodIdx];
+        if (item) openImmersiveDetail({ ...item, isSeries: state.section === "series" }, state.section);
+        return;
+      }
+
+      const cols = 4;
+      const rowOffset = Math.floor(state.vodIdx / cols) * cols;
+      const projectedCol = orbitCol + orbitVelCol * 0.14;
+      const clampedCol = Math.max(0, Math.min(cols - 1, Math.round(projectedCol)));
+      state.vodIdx = Math.min(list.length - 1, rowOffset + clampedCol);
+      updateVodHeader();
+    }
+
+    canvas.addEventListener("pointerup", endDrag3D);
+    canvas.addEventListener("pointercancel", endDrag3D);
+
+    function renderWebGL(time) {
+      requestAnimationFrame(renderWebGL);
+      if (!gl || (state.section !== "movies" && state.section !== "series")) return;
+
+      const dt = Math.min(0.05, (time - lastFrameTime) / 1000);
+      lastFrameTime = time;
+
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth * dpr;
+      const h = canvas.clientHeight * dpr;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0.03, 0.04, 0.09, 0.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      const list = getCurrentVodList();
+      if (!list.length) return;
+
+      const cols = 4;
+      const targetCol = state.vodIdx % cols;
+      const targetRow = Math.floor(state.vodIdx / cols);
+
+      if (!drag3D.active) {
+        const stiffness = 42.0;
+        const damping = 12.5;
+        orbitVelCol += ((targetCol - orbitCol) * stiffness - orbitVelCol * damping) * dt;
+        orbitCol += orbitVelCol * dt;
+      } else {
+        orbitVelCol *= Math.exp(-dt * 6.0);
+      }
+
+      const stiffnessRow = 42.0;
+      const dampingRow = 12.5;
+      orbitVelRow += ((targetRow - orbitRow) * stiffnessRow - orbitVelRow * dampingRow) * dt;
+      orbitRow += orbitVelRow * dt;
+
+      list.forEach((item, idx) => {
+        const key = `${state.section}:${item.title}`;
+        const cur = focusWeights.get(key) ?? (idx === state.vodIdx ? 1.0 : 0.0);
+        const goal = idx === state.vodIdx ? 1.0 : 0.0;
+        const step = dt / FOCUS_FADE_SEC;
+        focusWeights.set(key, cur < goal ? Math.min(goal, cur + step) : Math.max(goal, cur - step));
+      });
+
+      const proj = perspective(0.72, Math.max(0.5, w / Math.max(1, h)), 0.1, 40);
+      gl.uniformMatrix4fv(uProjLoc, false, proj);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.enableVertexAttribArray(posLoc);
+      gl.enableVertexAttribArray(uvLoc);
+      gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
+      gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
+
+      const radius = state.cylinder3D ? 4.3 : 0.0;
+      const zBase = state.cylinder3D ? -3.45 : -3.75;
+      const angularStep = 0.44;
+
+      const order = list.map((_, i) => i).sort((a, b) => Math.abs(b - state.vodIdx) - Math.abs(a - state.vodIdx));
+
+      order.forEach((idx) => {
+        const item = list[idx];
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const relCol = col - orbitCol;
+        const relRow = row - orbitRow;
+        const angle = state.cylinder3D ? relCol * angularStep : 0.0;
+        const x = state.cylinder3D ? Math.sin(angle) * radius : relCol * 2.15;
+        const z = state.cylinder3D ? zBase + (1.0 - Math.cos(angle)) * (radius * 0.38) : zBase;
+        const y = -relRow * 2.55;
+        const fWeight = focusWeights.get(`${state.section}:${item.title}`) ?? 0.0;
+        const distFactor = Math.max(0.76, 1.0 - Math.min(0.24, Math.abs(relCol) * 0.08));
+        const scaleBoost = (0.92 + fWeight * 0.14) * distFactor;
+        const rotY = state.cylinder3D ? -angle : 0.0;
+
+        const model = buildModelMatrix(x, y, z, rotY, 1.88 * scaleBoost, 2.34 * scaleBoost);
+        gl.uniformMatrix4fv(uModelLoc, false, model);
+        gl.uniform3fv(uColorLoc, new Float32Array(item.color));
+        gl.uniform1f(uSelLoc, fWeight);
+        gl.uniform1f(uFlatLoc, 0.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      });
+    }
+
+    syncLiveDrawerState();
+    renderFocusStates();
+    requestAnimationFrame(renderWebGL);
+  </script>
+</body>
+</html>

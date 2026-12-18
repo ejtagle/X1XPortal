@@ -14,4 +14,10 @@
     <Description>Windows client for the Xuper (X1X) portalCore IPTV system - catalogue browsing, EPG and VLC playback.</Description>
   </PropertyGroup>
 
+  <!-- Country flags shown in the live-category tree and the audio/subtitle
+       combos — compiled into the executable, never read from disk. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Gfx/flags/*.png" />
+  </ItemGroup>
+
 </Project>

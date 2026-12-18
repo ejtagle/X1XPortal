@@ -26,6 +26,7 @@ public sealed partial class MainForm : Form
     private TreeView _tvLiveCategories = null!;
     private ListView _lvChannels = null!;
     private ImageList _liveIcons = null!;
+    private ImageList _flagIcons = null!;   // category-tree country flags
     private readonly Dictionary<string, string> _channelIconKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _channelIconPending = new(StringComparer.OrdinalIgnoreCase);
     private string? _liveSelectedCategory;   // null = "All"
@@ -148,6 +149,7 @@ public sealed partial class MainForm : Form
 
         _tvLiveCategories = new TreeView { Dock = DockStyle.Fill, HideSelection = false };
         _tvLiveCategories.AfterSelect += (_, e) => OnLiveCategorySelected(e.Node);
+        // the flag ImageList is sized and attached lazily — EnsureFlagImageList
 
         var liveRightPanel = new Panel { Dock = DockStyle.Fill };
         var liveTop = new Panel { Dock = DockStyle.Top, Height = 34 };
@@ -257,8 +259,11 @@ public sealed partial class MainForm : Form
 
         _cboEpisode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
         _cboQuality = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
-        _cboAudio = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
-        _cboSubtitle = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2) };
+        // owner-drawn so the embedded flag bitmaps sit in front of the text
+        _cboAudio = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2), DrawMode = DrawMode.OwnerDrawFixed };
+        _cboSubtitle = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 12, 2), DrawMode = DrawMode.OwnerDrawFixed };
+        _cboAudio.DrawItem += OnDrawFlagComboItem;
+        _cboSubtitle.DrawItem += OnDrawFlagComboItem;
         _cboStream = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
 
         _btnPlay = new Button
@@ -610,9 +615,17 @@ public sealed partial class MainForm : Form
         foreach (var grp in byCategory)
         {
             var name = grp.Key;
-            var flag = CountryFlag.GetFlag(name);
-            var label = string.IsNullOrEmpty(flag) ? $"{name} ({grp.Count()})" : $"{flag}  {name} ({grp.Count()})";
-            var node = new TreeNode(label) { Tag = name };
+            var node = new TreeNode($"{name} ({grp.Count()})") { Tag = name };
+            var code = CountryFlag.GetFlag(name);
+            if (code is not null)
+            {
+                var key = FlagIconKey(code);
+                if (key is not null)
+                {
+                    node.ImageKey = key;
+                    node.SelectedImageKey = key;
+                }
+            }
             allNode.Nodes.Add(node);
         }
 
@@ -626,6 +639,40 @@ public sealed partial class MainForm : Form
         if (node?.Tag is not string tag) return;
         _liveSelectedCategory = tag == "__ALL__" ? null : tag;
         ApplyLiveFilter();
+    }
+
+    /// <summary>ImageList key of the flag for an ISO country code, adding it
+    /// to the category-tree ImageList on first use; null when the code has
+    /// no embedded flag (rows then show no icon).</summary>
+    private string? FlagIconKey(string code)
+    {
+        EnsureFlagImageList();
+        var key = code.ToUpperInvariant();
+        if (_flagIcons.Images.ContainsKey(key)) return key;
+        if (FlagImage.Get(key, _flagIcons.ImageSize.Width, _flagIcons.ImageSize.Height) is not { } bmp)
+            return null;
+        _flagIcons.Images.Add(key, bmp);
+        return key;
+    }
+
+    /// <summary>Creates the category-tree flag ImageList on first use. A
+    /// TreeView may grow its rows to fit the image height, so the image is
+    /// capped at the tree's current (text-only) ItemHeight − 3 — rows keep
+    /// exactly the height they had before flags, whatever the DPI. Index 0
+    /// is a fully transparent bitmap: nodes without a flag (and the native
+    /// control's default image index 0) show no icon.</summary>
+    private void EnsureFlagImageList()
+    {
+        if (_flagIcons is not null) return;
+
+        // ItemHeight is text-only while no ImageList is attached (the getter
+        // returns FontHeight+3 even before the handle exists)
+        var h = Math.Clamp(_tvLiveCategories.ItemHeight - 3, 8, 64);
+        var w = Math.Max(h, (int)Math.Round(h * 4 / 3.0));   // flags are wider than tall
+
+        _flagIcons = new ImageList { ImageSize = new Size(w, h), ColorDepth = ColorDepth.Depth32Bit };
+        _flagIcons.Images.Add("__blank", new Bitmap(w, h));   // all-zero ARGB → invisible
+        _tvLiveCategories.ImageList = _flagIcons;
     }
 
     /* ════════════════════ channel icons (16×16, row height unchanged) ════════════════════ */

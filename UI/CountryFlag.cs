@@ -3,8 +3,10 @@ using X1XPortalClient.Portal;
 
 namespace X1XPortalClient.UI;
 
-/// <summary>Maps a live-category name to an emoji flag (Windows 11 renders
-/// country flags via Segoe UI Emoji; Windows 10 shows the two-letter code).</summary>
+/// <summary>Maps a live-category name to the ISO 3166-1 alpha-2 code of the
+/// country it stands for; FlagImage turns that code into the embedded flag
+/// bitmap shown in the category tree. Null when the category is not a
+/// country.</summary>
 public static class CountryFlag
 {
     private static readonly (string Code, string[] Names)[] Map =
@@ -60,29 +62,20 @@ public static class CountryFlag
         ("AE", new[]{"emiratos","uae"}),
     };
 
-    /// <summary>Returns an emoji flag if the category matches a country name, otherwise empty.</summary>
-    public static string GetFlag(string? categoryName)
+    /// <summary>ISO 3166-1 alpha-2 code ("AR", "US", …) when the category
+    /// matches a country name, null otherwise.</summary>
+    public static string? GetFlag(string? categoryName)
     {
-        if (string.IsNullOrWhiteSpace(categoryName)) return "";
+        if (string.IsNullOrWhiteSpace(categoryName)) return null;
         var norm = Regex.Replace(categoryName.ToLowerInvariant(), @"\s+", " ").Trim();
 
         foreach (var (code, names) in Map)
             foreach (var n in names)
                 if (norm == n || norm.Contains(n))
-                    return CodeToFlag(code);
+                    return code;
 
         // Community IPTV categories use English country names ("United States",
         // "Argentina", …) — resolve them through the ISO name map and retry.
-        var code2 = CountryNames.CodeOf(norm);
-        if (code2 is not null) return CodeToFlag(code2);
-        return "";
-    }
-
-    private static string CodeToFlag(string code)
-    {
-        if (code.Length != 2) return "";
-        var first = 0x1F1E6 + (code[0] - 'A');
-        var second = 0x1F1E6 + (code[1] - 'A');
-        return char.ConvertFromUtf32(first) + char.ConvertFromUtf32(second);
+        return CountryNames.CodeOf(norm)?.ToUpperInvariant();
     }
 }

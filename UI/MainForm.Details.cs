@@ -8,9 +8,20 @@ namespace X1XPortalClient.UI;
 /// <summary>Selection, detail rendering and playback logic for MainForm.</summary>
 public sealed partial class MainForm
 {
-    private sealed record ComboItem<T>(string Text, T Value)
+    /// <summary>Lets the owner-draw handler read the flag codes from any
+    /// closed ComboItem&lt;T&gt; without knowing T.</summary>
+    private interface IFlaggedComboItem
+    {
+        string? FlagCode { get; }
+        string? Flag2Code { get; }
+    }
+
+    private sealed record ComboItem<T>(string Text, T Value, string? Flag = null, string? Flag2 = null)
+        : IFlaggedComboItem
     {
         public override string ToString() => Text;
+        public string? FlagCode => Flag;
+        public string? Flag2Code => Flag2;
     }
 
     private sealed record AudioOption(MediaSource Source, int TrackIndex, string Lang, string Label);
@@ -263,7 +274,8 @@ public sealed partial class MainForm
             foreach (var st in ep.Value.SubtitleList)
             {
                 var label = FormatSubtitleLabel(st);
-                _cboSubtitle.Items.Add(new ComboItem<SubtitleTrack>(label, st));
+                var (flag, flag2) = SubtitleFlags(st);
+                _cboSubtitle.Items.Add(new ComboItem<SubtitleTrack>(label, st, flag, flag2));
             }
             _cboSubtitle.SelectedIndex = 0;
         }
@@ -273,20 +285,84 @@ public sealed partial class MainForm
     {
         var lang = (st.Language ?? "").Trim();
         var trans = (st.TransLanguage ?? "").Trim();
-        var flag = LanguageFlag.GetFlag(lang);
-        var transFlag = LanguageFlag.GetFlag(trans);
 
         var baseText = string.IsNullOrEmpty(lang) ? "track" : FriendlyAudioName(lang);
-        var flagPrefix = string.IsNullOrEmpty(flag) ? "" : $"{flag} ";
-        var text = string.IsNullOrEmpty(lang) ? baseText : $"{flagPrefix}{baseText}";
 
-        if (!string.IsNullOrEmpty(trans))
+        if (string.IsNullOrEmpty(trans))
+            return baseText;
+        return $"{baseText} → {FriendlyAudioName(trans)}";
+    }
+
+    /// <summary>Flag codes of a subtitle track's language and translated-to
+    /// language, for owner-drawing the item. Null entries draw no image.</summary>
+    private static (string? Flag, string? Flag2) SubtitleFlags(SubtitleTrack st)
+    {
+        return (LanguageFlag.GetFlag(st.Language), LanguageFlag.GetFlag(st.TransLanguage));
+    }
+
+    /* ════════════════════ flagged combo owner-draw ════════════════════ */
+
+    /// <summary>Owner-draw for the audio/subtitle combos: paints the embedded
+    /// flag bitmap(s) from FlagImage in front of the item text. For subtitle
+    /// tracks with a translation ("Spanish (spa) → English (eng)") the second
+    /// flag is drawn between the two language names.</summary>
+    private void OnDrawFlagComboItem(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || sender is not ComboBox cbo) return;
+        e.DrawBackground();
+
+        var text = cbo.GetItemText(cbo.Items[e.Index]) ?? "";
+        var codes = cbo.Items[e.Index] as IFlaggedComboItem;
+        var g = e.Graphics;
+
+        var fh = Math.Max(8, Math.Min(e.Bounds.Height, cbo.ItemHeight) - 5);   // flags are 4:3
+        var fw = Math.Max(10, (int)Math.Round(fh * 4 / 3.0));
+        var flagTop = e.Bounds.Top + (e.Bounds.Height - fh) / 2f;
+
+        using var sf = new StringFormat(StringFormat.GenericTypographic)
         {
-            var transText = FriendlyAudioName(trans);
-            var transPrefix = string.IsNullOrEmpty(transFlag) ? "" : $"{transFlag} ";
-            text += $" → {transPrefix}{transText}";
+            Alignment = StringAlignment.Near,
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap,
+            Trimming = StringTrimming.EllipsisCharacter,
+        };
+        using var brush = new SolidBrush(e.ForeColor);
+
+        var x = e.Bounds.Left + 2;
+        var first = codes?.FlagCode;
+        if (first is not null && FlagImage.Get(first, fw, fh) is { } f1)
+        {
+            g.DrawImage(f1, x, flagTop, fw, fh);
+            x += fw + 3;
         }
-        return text;
+
+        var second = codes?.Flag2Code;
+        var arrow = text.IndexOf(" → ", StringComparison.Ordinal);
+        if (second is null || arrow < 0 || FlagImage.Get(second, fw, fh) is not { } f2)
+        {
+            g.DrawString(text, cbo.Font, brush,
+                new RectangleF(x, e.Bounds.Top, e.Bounds.Right - x, e.Bounds.Height), sf);
+        }
+        else
+        {
+            var head = text[..arrow];
+            var tail = text[(arrow + 3)..];
+            var wHead = (int)g.MeasureString(head, cbo.Font, int.MaxValue, sf).Width;
+            g.DrawString(head, cbo.Font, brush,
+                new RectangleF(x, e.Bounds.Top, e.Bounds.Right - x, e.Bounds.Height), sf);
+            x += wHead;
+            var wArrow = (int)g.MeasureString(" → ", cbo.Font, int.MaxValue, sf).Width;
+            g.DrawString(" → ", cbo.Font, brush,
+                new RectangleF(x, e.Bounds.Top, e.Bounds.Right - x, e.Bounds.Height), sf);
+            x += wArrow + 2;
+            g.DrawImage(f2, x, flagTop, fw, fh);
+            x += fw + 3;
+            g.DrawString(tail, cbo.Font, brush,
+                new RectangleF(x, e.Bounds.Top, e.Bounds.Right - x, e.Bounds.Height), sf);
+        }
+
+        if ((e.State & DrawItemState.Focus) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0)
+            e.DrawFocusRectangle();
     }
 
     private static string VodQualityLabel(QualityGroup g)
@@ -374,12 +450,11 @@ public sealed partial class MainForm
                     for (var idx = 0; idx < parts.Count; idx++)
                     {
                         var lang = parts[idx];
-                        var flag = LanguageFlag.GetFlag(lang);
                         var friendly = FriendlyAudioName(lang);
-                        var flagPrefix = string.IsNullOrEmpty(flag) ? "" : $"{flag} ";
-                        var label = parts.Count > 1 ? $"{flagPrefix}{friendly} ({idx + 1}/{parts.Count})" : $"{flagPrefix}{friendly}";
+                        var flag = LanguageFlag.GetFlag(lang);
+                        var label = parts.Count > 1 ? $"{friendly} ({idx + 1}/{parts.Count})" : friendly;
                         var opt = new AudioOption(m, idx, lang, label);
-                        _cboAudio.Items.Add(new ComboItem<AudioOption>(label, opt));
+                        _cboAudio.Items.Add(new ComboItem<AudioOption>(label, opt, flag));
                     }
                 }
             }

@@ -16,7 +16,9 @@ modify, patch or repackage the original app in any way.
 * **Sign in** with your existing Xuper credentials (`v8/login`) — automatic
   session keep-alive via the heartbeat (`v5/heartbeat`), token rotation included.
 * **Live TV** — the full channel list (`v6/getLiveData`) with filter-as-you-type,
-  channel details and **EPG** (`v3/getProgram`).
+  channel details and **EPG** (`v3/getProgram`). Country categories carry
+  real flag icons (embedded in the exe from `Gfx/flags/`), and the
+  audio/subtitle pickers show the matching flag next to each track.
 * **Community IPTV lists** — in addition to the portal's channels, the Live TV
   tab aggregates the public community lists
   [Romaxa55/world_ip_tv](https://github.com/Romaxa55/world_ip_tv) and
@@ -160,10 +162,12 @@ X1XPortalClient/
 ├── PlaybackResolver.cs          CDN matching + candidate URL builder
 ├── VlcLauncher.cs               VLC discovery + launch
 ├── AppSettings.cs               %APPDATA% persistence
+├── Gfx/flags/                   country flag PNGs — embedded into the exe at build time
 └── UI/
     ├── LoginForm.cs             sign-in
     ├── MainForm.cs              tabs: Live TV / Movies & Series / Search
     ├── MainForm.Details.cs      details panel + playback selection
+    ├── FlagImage.cs             embedded flag bitmaps (country/language → flag)
     ├── ImageLoader.cs           poster cache
     └── SubtitleHttp.cs          subtitle downloads
 ```

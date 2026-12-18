@@ -1,6 +1,10 @@
 namespace X1XPortalClient.UI;
 
-/// <summary>Maps ISO 639 language codes / language names to emoji flags.</summary>
+/// <summary>Maps ISO 639 language codes / language names to the ISO 3166-1
+/// alpha-2 code of the country whose flag conventionally represents the
+/// language (es → ES, en → GB, lat → AR …). FlagImage turns the code into
+/// the embedded flag bitmap shown in the audio/subtitle combos. Null when
+/// unknown.</summary>
 public static class LanguageFlag
 {
     private static readonly Dictionary<string, string> Map = new(StringComparer.OrdinalIgnoreCase)
@@ -41,7 +45,7 @@ public static class LanguageFlag
         ["hu"] = "HU", ["hun"] = "HU", ["hungarian"] = "HU",
         ["bg"] = "BG", ["bul"] = "BG", ["bulgarian"] = "BG",
         ["ca"] = "ES", ["cat"] = "ES", ["catalan"] = "ES",
-        ["eu"] = "ES", ["eus"] = "ES", ["basque"] = "ES",
+        ["eu"] = "EU", ["eus"] = "EU", ["basque"] = "EU",   // Basque-Country flag
         ["gl"] = "ES", ["glg"] = "ES", ["galician"] = "ES",
 
         // LATAM — these descriptors appear in portal audioInfo strings
@@ -49,25 +53,18 @@ public static class LanguageFlag
         ["latam"] = "AR",
     };
 
-    /// <summary>Returns an emoji flag for a language code/name, or "" if unknown.</summary>
-    public static string GetFlag(string? langOrName)
+    /// <summary>ISO 3166-1 alpha-2 country code for a language code/name,
+    /// or null if unknown.</summary>
+    public static string? GetFlag(string? langOrName)
     {
-        if (string.IsNullOrWhiteSpace(langOrName)) return "";
+        if (string.IsNullOrWhiteSpace(langOrName)) return null;
         var s = langOrName.Trim().ToLowerInvariant();
         // strip after first delimiter ("es-MX" → "es")
         var dash = s.IndexOfAny(new[] { '-', '_', ' ' });
         var primary = dash > 0 ? s[..dash] : s;
 
-        if (Map.TryGetValue(s, out var cc)) return CodeToFlag(cc);
-        if (Map.TryGetValue(primary, out cc)) return CodeToFlag(cc);
-        return "";
-    }
-
-    public static string CodeToFlag(string countryCode)
-    {
-        if (countryCode.Length != 2) return "";
-        var first = 0x1F1E6 + (countryCode[0] - 'A');
-        var second = 0x1F1E6 + (countryCode[1] - 'A');
-        return char.ConvertFromUtf32(first) + char.ConvertFromUtf32(second);
+        if (Map.TryGetValue(s, out var cc)) return cc;
+        if (Map.TryGetValue(primary, out cc)) return cc;
+        return null;
     }
 }
