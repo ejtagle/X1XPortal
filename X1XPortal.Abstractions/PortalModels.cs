@@ -27,13 +27,6 @@ public class SessionRequest
     [JsonPropertyName("userToken")] public string UserToken { get; set; } = "";
 }
 
-public sealed class GetAuthInfoRequest : SessionRequest
-{
-    [JsonPropertyName("lang")] public string Lang { get; set; } = "en";
-    [JsonPropertyName("type")] public string Type { get; set; } = "0";
-    [JsonPropertyName("portalCode")] public string PortalCode { get; set; } = "";
-}
-
 public sealed class GetLiveDataRequest : SessionRequest
 {
     [JsonPropertyName("portalCode")] public string PortalCode { get; set; } = "";
@@ -180,13 +173,6 @@ public sealed class HeartBeatData
 {
     [JsonPropertyName("userToken")] public string? UserToken { get; set; }
     [JsonPropertyName("availableTime")] public string? AvailableTime { get; set; }
-}
-
-public sealed class AuthInfoData
-{
-    [JsonPropertyName("userToken")] public string? UserToken { get; set; }
-    [JsonPropertyName("availableTime")] public string? AvailableTime { get; set; }
-    [JsonPropertyName("userId")] public string? UserId { get; set; }
 }
 
 /* ════════════════════════════ live TV ════════════════════════════ */

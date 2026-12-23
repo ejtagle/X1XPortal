@@ -20,4 +20,133 @@
     <EmbeddedResource Include="Gfx/flags/*.png" />
   </ItemGroup>
 
+  <!-- n-sig solver: native QuickJS engine (nsig.dll) used by the YouTube
+       provider plugin to evaluate YouTube's player JS and locate the
+       n-parameter transform. Copied beside the exe so the DllImport("nsig")
+       resolves from the plugin; the solver is optional (inert if absent). -->
+  <ItemGroup>
+    <None Include="native\nsig.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>nsig.dll</Link>
+    </None>
+  </ItemGroup>
+
+  <!-- Provider plugin architecture: the app only references the contracts
+       (X1XPortal.Abstractions). Provider implementations AND the portal backend
+       are built as separate assemblies and dropped into plugins\ — discovered
+       at runtime by ProviderHost / PortalHost, so new providers need no app
+       changes and the app never links the portal implementation. -->
+  <ItemGroup>
+    <ProjectReference Include="X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+    <ProjectReference Include="X1XPortal.Providers.Portal\X1XPortal.Providers.Portal.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.YouTube\X1XPortal.Providers.YouTube.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.CommunityIptv\X1XPortal.Providers.CommunityIptv.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.PlutoTV\X1XPortal.Providers.PlutoTV.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.Plex\X1XPortal.Providers.Plex.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.CineAr\X1XPortal.Providers.CineAr.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.CanelaTV\X1XPortal.Providers.CanelaTV.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.MercadoPlay\X1XPortal.Providers.MercadoPlay.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.Flow\X1XPortal.Providers.Flow.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- Nested provider projects must not be globbed by the app project -->
+  <ItemGroup>
+    <Compile Remove="X1XPortal.Abstractions\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.YouTube\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.CommunityIptv\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.PlutoTV\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.Plex\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.CineAr\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.CanelaTV\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.MercadoPlay\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.Flow\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.Portal\**\*.cs" />
+    <None Remove="X1XPortal.Abstractions\**" />
+    <None Remove="X1XPortal.Providers.YouTube\**" />
+    <None Remove="X1XPortal.Providers.CommunityIptv\**" />
+    <None Remove="X1XPortal.Providers.PlutoTV\**" />
+    <None Remove="X1XPortal.Providers.Plex\**" />
+    <None Remove="X1XPortal.Providers.CineAr\**" />
+    <None Remove="X1XPortal.Providers.CanelaTV\**" />
+    <None Remove="X1XPortal.Providers.MercadoPlay\**" />
+    <None Remove="X1XPortal.Providers.Flow\**" />
+    <None Remove="X1XPortal.Providers.Portal\**" />
+    <EmbeddedResource Remove="X1XPortal.Abstractions\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.YouTube\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.CommunityIptv\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.PlutoTV\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.Plex\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.CineAr\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.CanelaTV\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.MercadoPlay\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.Flow\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.Portal\**\*" />
+  </ItemGroup>
+
+  <!-- Copy provider plugin assemblies into plugins\ beside the exe -->  <Target Name="CopyProviderPlugins" AfterTargets="Build">
+    <Copy SourceFiles="X1XPortal.Providers.YouTube\bin\$(Configuration)\net8.0\X1XPortal.Providers.YouTube.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.YouTube\bin\$(Configuration)\net8.0\X1XPortal.Providers.YouTube.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.PlutoTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.PlutoTV.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.PlutoTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.PlutoTV.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.Plex\bin\$(Configuration)\net8.0\X1XPortal.Providers.Plex.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.Plex\bin\$(Configuration)\net8.0\X1XPortal.Providers.Plex.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.CineAr\bin\$(Configuration)\net8.0\X1XPortal.Providers.CineAr.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.CineAr\bin\$(Configuration)\net8.0\X1XPortal.Providers.CineAr.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.CanelaTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.CanelaTV.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.CanelaTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.CanelaTV.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.MercadoPlay\bin\$(Configuration)\net8.0\X1XPortal.Providers.MercadoPlay.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.MercadoPlay\bin\$(Configuration)\net8.0\X1XPortal.Providers.MercadoPlay.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.Flow\bin\$(Configuration)\net8.0\X1XPortal.Providers.Flow.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.Flow\bin\$(Configuration)\net8.0\X1XPortal.Providers.Flow.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.Portal\bin\$(Configuration)\net8.0\X1XPortal.Providers.Portal.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.Portal\bin\$(Configuration)\net8.0\X1XPortal.Providers.Portal.dll')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
 </Project>

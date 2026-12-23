@@ -61,7 +61,8 @@ public static class VlcLauncher
         return known;
     }
 
-	public static void Play(string vlcPath, string url, string? subtitleFile, string? audioLanguage = null)
+	public static Process? Play(string vlcPath, string url, string? subtitleFile, string? audioLanguage = null,
+	                            string? secondUrl = null, int? rcPort = null, string? proxyUrl = null)
 	{
 		var psi = new ProcessStartInfo
 		{
@@ -72,23 +73,43 @@ public static class VlcLauncher
 		// VLC's default MPEG-TS demuxer cannot associate external subtitles with .ts streams
 		// — playback fails entirely. Force the FFmpeg/avformat demuxer, which handles it.
 		psi.ArgumentList.Add("--demux=avcodec");
-	
+
 		if (!string.IsNullOrWhiteSpace(subtitleFile) && File.Exists(subtitleFile))
 		{
 			psi.ArgumentList.Add("--sub-file");
 			psi.ArgumentList.Add(subtitleFile);
 		}
-	
+
 		if (!string.IsNullOrWhiteSpace(audioLanguage))
 		{
 			psi.ArgumentList.Add("--audio-language");
 			psi.ArgumentList.Add(NormalizeLanguage(audioLanguage));
 		}
-	
+
+		if (rcPort is > 0)
+		{
+			// remote-control host for the ad/skip controller (see YouTubeSkipController)
+			psi.ArgumentList.Add($"--rc-host=127.0.0.1:{rcPort.Value}");
+			psi.ArgumentList.Add("--rc-quiet");
+		}
+
+		if (!string.IsNullOrWhiteSpace(proxyUrl))
+		{
+			psi.ArgumentList.Add("--http-proxy");
+			psi.ArgumentList.Add(proxyUrl);
+		}
 		psi.ArgumentList.Add("--no-video-title-show");
 		psi.ArgumentList.Add(url);
-	
-		Process.Start(psi);
+		if (!string.IsNullOrWhiteSpace(secondUrl))
+		{
+			// second stream = companion audio: --input-slave adds its tracks to the
+			// primary input (a second positional URL would just queue it as the next
+			// playlist item, playing video and audio one after the other).
+			psi.ArgumentList.Add("--input-slave");
+			psi.ArgumentList.Add(secondUrl);
+		}
+
+		return Process.Start(psi);
 	}
 
     private static string NormalizeLanguage(string lang)

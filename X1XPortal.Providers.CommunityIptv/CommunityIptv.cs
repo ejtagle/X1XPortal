@@ -1,13 +1,17 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using X1XPortalClient.Abstractions;
 
-namespace X1XPortalClient.Portal;
+namespace X1XPortalClient.CommunityIptv;
 
 /// <summary>Result of a community-list load: the channels plus a per-source
 /// breakdown (for the status bar) and any non-fatal errors.</summary>
 public sealed class CommunityIptvResult
 {
-    public List<Channel> Channels { get; set; } = new();
+    public List<ProviderLiveChannel> Channels { get; set; } = new();
     public int FromWorldIpTv { get; set; }
     public int FromIptvOrg { get; set; }
     public List<string> Errors { get; set; } = new();
@@ -61,11 +65,11 @@ public static class CommunityIptv
     /// cache is served stale (up to 30 days) instead.</summary>
     public static async Task<CommunityIptvResult> LoadAsync(CancellationToken ct = default)
     {
-        var cached = AssetCache.TryGet<CommunityIptvResult>(CacheKey, CacheTtl);
+        var cached = MiniCache.TryGet<CommunityIptvResult>(CacheKey, CacheTtl);
         if (cached?.Channels is { Count: > 0 }) return cached;
 
         var errors = new List<string>();
-        var channels = new List<Channel>();
+        var channels = new List<ProviderLiveChannel>();
         var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var fromWorld = 0;
@@ -114,13 +118,13 @@ public static class CommunityIptv
 
         if (channels.Count > 0)
         {
-            AssetCache.Put(CacheKey, result);
+            MiniCache.Put(CacheKey, result);
         }
         else
         {
             // Nothing fresh came back (fully offline): serve the stale cache
             // rather than dropping the community channels from the list.
-            var stale = AssetCache.TryGet<CommunityIptvResult>(CacheKey, TimeSpan.FromDays(30));
+            var stale = MiniCache.TryGet<CommunityIptvResult>(CacheKey, TimeSpan.FromDays(30));
             if (stale?.Channels is { Count: > 0 }) return stale;
         }
         return result;
@@ -149,11 +153,11 @@ public static class CommunityIptv
 
     /* ─────────────────────────── entry → channel ─────────────────────────── */
 
-    /// <summary>De-duplicates and converts one playlist entry into a Channel.
+    /// <summary>De-duplicates and converts one playlist entry into a channel.
     /// Returns true when the channel was added (false = duplicate).
     /// Shared state (channels/seen sets) must be locked by the caller.</summary>
     internal static bool AddChannel(M3uEntry e, string category,
-        List<Channel> channels, HashSet<string> seenUrls, HashSet<string> seenKeys)
+        List<ProviderLiveChannel> channels, HashSet<string> seenUrls, HashSet<string> seenKeys)
     {
         var url = e.Url.Trim();
         if (url.Length == 0) return false;
@@ -169,20 +173,18 @@ public static class CommunityIptv
         var key = name.ToUpperInvariant() + "|" + category.Trim().ToUpperInvariant();
         if (!seenKeys.Add(key)) return false;
 
-        channels.Add(new Channel
-        {
-            ChannelCode = "ci:" + Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(
-                System.Text.Encoding.UTF8.GetBytes(url))[..12]).ToLowerInvariant(),
-            Name = name,
-            Category = category,
-            Quality = quality,
-            Tags = flags.Length > 0 ? flags : (e.Group.Length > 0 ? e.Group : null),
-            ShowIconUrl = e.Logo.Length > 0 ? e.Logo : null,
-            DirectUrl = url,
-            DirectHeaders = e.Headers.Count > 0 ? e.Headers : null,
-            Source = "community",
-            SupportVideoType = GuessFormat(url),
-        });
+        channels.Add(new ProviderLiveChannel(
+            ChannelCode: "ci:" + Convert.ToHexString(SHA1.HashData(
+                Encoding.UTF8.GetBytes(url))[..12]).ToLowerInvariant(),
+            Name: name,
+            Category: category,
+            Quality: quality,
+            Tags: flags.Length > 0 ? flags : (e.Group.Length > 0 ? e.Group : null),
+            IconUrl: e.Logo.Length > 0 ? e.Logo : null,
+            DirectUrl: url,
+            Headers: e.Headers.Count > 0 ? new Dictionary<string, string>(e.Headers) : null,
+            Source: "community",
+            Format: GuessFormat(url)));
         return true;
     }
 
@@ -330,5 +332,47 @@ public static class CommunityIptv
             if (sourceName == "world_ip_tv") files.Add("int.m3u");
         }
         return files;
+    }
+}
+
+/// <summary>Minimal disk cache mirroring the app's AssetCache scheme
+/// (%APPDATA%\X1XPortalClient\cache\, SHA1-named JSON files, atomic writes) so
+/// the app's "Clear cache" keeps clearing this too. Plugin-local to stay
+/// decoupled from the app assemblies.</summary>
+internal static class MiniCache
+{
+    private static string Root => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "X1XPortalClient", "cache");
+
+    private static string KeyPath(string key)
+    {
+        var hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
+        return Path.Combine(Root, hash + ".json");
+    }
+
+    public static T? TryGet<T>(string key, TimeSpan ttl) where T : class
+    {
+        try
+        {
+            var path = KeyPath(key);
+            if (!File.Exists(path)) return null;
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > ttl) return null;
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(path));
+        }
+        catch { return null; }
+    }
+
+    public static void Put<T>(string key, T value)
+    {
+        try
+        {
+            Directory.CreateDirectory(Root);
+            var path = KeyPath(key);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(value));
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch { /* cache is best-effort */ }
     }
 }

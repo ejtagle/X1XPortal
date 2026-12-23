@@ -1,6 +1,6 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 
-namespace X1XPortalClient.Portal;
+namespace X1XPortalClient.CommunityIptv;
 
 /// <summary>One entry of a community M3U playlist (world_ip_tv / iptv-org).</summary>
 public sealed partial class M3uEntry
@@ -32,7 +32,7 @@ public sealed partial class M3uEntry
 
             if (line.StartsWith("#EXTINF", StringComparison.OrdinalIgnoreCase))
             {
-                // #EXTINF:-1 attrs…,Display name — attributes are quoted, so find
+                // #EXTINF:-1 attrsâ€¦,Display name â€” attributes are quoted, so find
                 // the first comma that is NOT inside a quoted value.
                 var comma = IndexOfNameComma(line);
                 pendingName = comma >= 0 ? line[(comma + 1)..].Trim() : "";
@@ -48,7 +48,7 @@ public sealed partial class M3uEntry
             }
             else if (line.StartsWith("#EXTVLCOPT:", StringComparison.OrdinalIgnoreCase))
             {
-                // #EXTVLCOPT:http-user-agent=…  /  #EXTVLCOPT:referer=…
+                // #EXTVLCOPT:http-user-agent=â€¦  /  #EXTVLCOPT:referer=â€¦
                 var kv = line["#EXTVLCOPT:".Length..];
                 var eq = kv.IndexOf('=');
                 if (eq > 0)
@@ -118,3 +118,4 @@ public sealed partial class M3uEntry
         || url.StartsWith("udp://", StringComparison.OrdinalIgnoreCase)
         || url.StartsWith("rtp://", StringComparison.OrdinalIgnoreCase);
 }
+

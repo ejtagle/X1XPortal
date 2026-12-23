@@ -87,7 +87,8 @@ public static class MpvLauncher
 		return ofd.FileName;
 	}
 
-	public static void Play(string mpvPath, string url, string? subtitleFile, string? audioLanguage = null, bool isLive = false)
+	public static Process? Play(string mpvPath, string url, string? subtitleFile, string? audioLanguage = null, bool isLive = false,
+	                            string? secondUrl = null, string? ipcPipeName = null, string? proxyUrl = null)
 	{
 		var logPath = Path.Combine(AppContext.BaseDirectory, "mpv-launch.log");
 		var stderrPath = Path.Combine(AppContext.BaseDirectory, "mpv-stderr.log");
@@ -105,6 +106,10 @@ public static class MpvLauncher
 			psi.ArgumentList.Add($"--sub-file={subtitleFile}");
 		if (!string.IsNullOrWhiteSpace(audioLanguage))
 			psi.ArgumentList.Add($"--alang={NormalizeLanguage(audioLanguage)}");
+		if (!string.IsNullOrWhiteSpace(ipcPipeName))
+			psi.ArgumentList.Add($"--input-ipc-server=\\\\.\\pipe\\{ipcPipeName}");
+		if (!string.IsNullOrWhiteSpace(proxyUrl))
+			psi.ArgumentList.Add($"--http-proxy={proxyUrl}");
 		psi.ArgumentList.Add("--force-window=yes");
 		psi.ArgumentList.Add("--keep-open=no");
 		// Keep terminal output minimal (no per-frame status line flooding the redirected pipes).
@@ -122,11 +127,14 @@ public static class MpvLauncher
 			psi.ArgumentList.Add("--demuxer-max-bytes=64MiB");
 		}
 		psi.ArgumentList.Add(url);
+		if (!string.IsNullOrWhiteSpace(secondUrl))
+			psi.ArgumentList.Add($"--audio-files={secondUrl}");
 	
+		Process? p = null;
 		try
 		{
-			var p = Process.Start(psi);
-			if (p is null) return;
+			p = Process.Start(psi);
+			if (p is null) return null;
 	
 			var argv = string.Join(" ",
 				psi.ArgumentList.Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
@@ -157,6 +165,7 @@ public static class MpvLauncher
 				}
 				catch { }
 			});
+			return p;
 		}
 		catch (Exception ex)
 		{

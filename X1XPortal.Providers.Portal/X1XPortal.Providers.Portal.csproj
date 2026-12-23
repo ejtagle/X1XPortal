@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.Portal</AssemblyName>
+    <RootNamespace>X1XPortalClient.Portal</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>X1X portalCore backend plugin: login/heartbeat, live + VOD catalogue, search, EPG and anonymous playback resolution — loaded dynamically like the content providers, so the app never links it.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

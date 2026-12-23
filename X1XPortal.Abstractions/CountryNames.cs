@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace X1XPortalClient.Portal;
+namespace X1XPortalClient.Abstractions;
 
 /// <summary>ISO 3166-1 alpha-2 -> English country names, used to turn the
 /// file names of the community IPTV lists (us.m3u, ar.m3u, ...) into category

@@ -145,6 +145,42 @@ Behaviour:
   to these community lists; the stream combo shows the raw URL so it can be
   copied elsewhere.
 
+## Widevine CDM module (optional)
+
+The app ships no CDM and no keys. DRM-protected streams are decrypted through
+an external **Widevine CDM module** you supply: a managed .NET assembly named
+`widevine.dll` that implements the contract in
+`X1XPortal.Abstractions/IWidevineCdm.cs`:
+
+```csharp
+public interface IWidevineCdm : IDisposable
+{
+    byte[] Challenge(ReadOnlySpan<byte> psshBox);        // → POST to the license server
+    void   Update(ReadOnlySpan<byte> licenseResponse);   // ← license accepted, keys loaded
+    byte[] Decrypt(ReadOnlySpan<byte> sample, ReadOnlySpan<byte> keyId,
+                   ReadOnlySpan<byte> iv, ReadOnlySpan<CencSubsample> subsamples);
+}
+```
+
+* **`Challenge`** builds the license request for a PSSH box (the `pssh` box in
+  the DASH manifest's `ContentProtection`); the caller POSTs the returned
+  bytes to the license server.
+* **`Update`** installs the license server response (loads the content keys).
+* **`Decrypt`** decrypts one CENC sample: `keyId` is the track's 16-byte KID,
+  `iv` the per-sample IV (8 or 16 bytes per `tenc`) and `subsamples` the
+  clear/encrypted byte map (empty = the whole sample is encrypted). It returns
+  the clear bytes.
+* Errors are reported by throwing `WidevineCdmException`.
+
+The module must expose a public class implementing `IWidevineCdm` with a public
+parameterless constructor. Drop the assembly at `plugins\widevine\widevine.dll`
+(or `plugins\widevine.dll`, or next to the exe). `WidevineCdmHost.TryCreate(out
+var error)` loads it dynamically into its own `AssemblyLoadContext` (the
+contract assembly is unified with the host's) and creates a fresh CDM per
+playback session; `WidevineCdmHost.IsAvailable()` tells whether a module is
+installed. If the module is missing or broken, `TryCreate` returns null with an
+error message and nothing else in the app is affected.
+
 ## Project layout
 
 ```

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.YouTube</AssemblyName>
+    <RootNamespace>X1XPortalClient.YouTube</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>YouTube content provider plugin for X1X Portal Client: anonymous search, resolution (VISIONOS / ANDROID_VR / IOS / ANDROID / SABR reel), playback sessions and SponsorBlock.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

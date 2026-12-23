@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using X1XPortalClient.Abstractions;
 using X1XPortalClient.Portal;
 
 namespace X1XPortalClient;
@@ -10,11 +12,8 @@ namespace X1XPortalClient;
 /// </summary>
 public sealed class AppSettings
 {
-    public string PrimaryServer { get; set; } = PortalClient.DefaultServers[0];
-    public string BackupServer { get; set; } = PortalClient.DefaultServers[1];
-    public string UserName { get; set; } = "";
-    public string Password { get; set; } = "";
-    public bool Remember { get; set; }
+    public string PrimaryServer { get; set; } = PortalDefaults.Servers[0];
+    public string BackupServer { get; set; } = PortalDefaults.Servers[1];
 
     public string? VlcPath { get; set; }
 	
@@ -37,9 +36,39 @@ public sealed class AppSettings
     /// <summary>Kino seed backend bearer token. Default matches magis.js
     /// KINO_BEARER_DEFAULT; can be overridden if the endpoint rotates.</summary>
     public string KinoBearer { get; set; } = Portal.AnonymousConstants.KinoBearerDefault;
-	
-    public string LiveUrlTemplate { get; set; } = PlaybackResolver.DefaultLiveTemplate;
-    public string VodUrlTemplate { get; set; } = PlaybackResolver.DefaultVodTemplate;
+
+    /// <summary>Search tab scope: "Portal", one of the discovered provider plugin
+    /// ids (e.g. "youtube"), or "Ambas" (portal + all providers). Defaults to
+    /// "Portal" when the stored value no longer exists (plugin removed).</summary>
+    public string SearchSource { get; set; } = "Portal";
+
+    /// <summary>Legacy setting name (YouTube-only era). Ignored on load; kept so
+    /// old settings files deserialize without error.</summary>
+    [Obsolete] public string? SearchSources { get; set; }
+
+    /// <summary>YouTube: skip every SponsorBlock category (sponsor, selfpromo, interaction, …).</summary>
+    public bool SbSkipAll { get; set; } = true;
+
+    /// <summary>Per-component credentials keyed by component id ("portal" for
+    /// the X1X account, "plutotv", …), for components implementing
+    /// IAuthConfigurable. Stored in the clear.</summary>
+    public Dictionary<string, ProviderCredentials> ProviderCredentials { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>UI-managed per-provider persistence (IProviderStore backing
+    /// data): provider id → key → value. Used by providers that implement
+    /// IStoreAwareProvider to remember derived state such as session tokens.
+    /// Providers never persist anything themselves.</summary>
+    public Dictionary<string, Dictionary<string, string>> ProviderData { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>ISO 3166-1 alpha-2 country the user lives in: the direct
+    /// (no-proxy) egress region. Auto-detected from the public IP; editable.</summary>
+    public string HomeCountry { get; set; } = "";
+
+    /// <summary>SOCKS5 proxies the user configured, one per country egress.
+    /// The host instantiates regional provider instances for the countries
+    /// listed here (see <see cref="ProxySupport"/>).</summary>
+    [JsonPropertyName("proxies")]
+    public List<ProxyConfig> Proxies { get; set; } = new();
 
     private static string SettingsPath()
     {

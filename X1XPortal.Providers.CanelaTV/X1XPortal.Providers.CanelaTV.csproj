@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.CanelaTV</AssemblyName>
+    <RootNamespace>X1XPortalClient.CanelaTV</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Canela TV provider plugin for X1X Portal Client: anonymous VOD search and adaptive HLS playback (QuickPlay / web client flow).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

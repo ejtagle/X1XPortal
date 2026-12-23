@@ -4,47 +4,18 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using X1XPortalClient.Abstractions;
 using X1XPortalClient.Crypto;
 using X1XPortalClient.Net;
 
 namespace X1XPortalClient.Portal;
 
-public sealed record LiveStreamResult
-{
-    public required string Url { get; init; }
-    public string Name { get; init; } = "";
-    public string Mime { get; init; } = "application/x-mpegurl";
-    public Dictionary<string, string> Headers { get; init; } = new();
-    public List<string> BackupUrls { get; init; } = new();
-}
-
-public sealed record VodStreamResult
-{
-    public required string Url { get; init; }
-    public required string Mime { get; init; }
-    public string Codec { get; init; } = "";
-    public string Quality { get; init; } = "";
-    public string Audio { get; init; } = "";
-    public string Name { get; init; } = "";
-    public Dictionary<string, string> Headers { get; init; } = new();
-    public List<(string Url, Dictionary<string, string>? Headers)> BackupUrls { get; init; } = new();
-    public List<SubtitleInfo> Subtitles { get; init; } = new();
-}
-
-public sealed record SubtitleInfo(string Lang, string Url, string Format);
-
-public sealed class PortalClient : IDisposable
+public sealed class PortalClient : IDisposable, IPortalBackend
 {
     public const string AppId = "com.xutv.x1x";
     public const string ApkVer = "49920";
     public const string SpkgVer = "2026-10-21 15:40:39_28_9_4.4.146";
     public const string AppVersion = "4.4.146";
-
-    public static readonly string[] DefaultServers =
-    {
-        "fuxok.nguvmqhpk.com",
-        "mptec.dhkrxuzcy.com",
-    };
 
     private static readonly JsonSerializerOptions SerializeOpts = new()
     {
@@ -57,13 +28,10 @@ public sealed class PortalClient : IDisposable
     private string _preferredHost = "";
 
     public SeedPool? SeedPool { get; }
-    public string KinoBearer { get; set; } = AnonymousConstants.KinoBearerDefault;
+    public string? KinoBearer { get; set; } = AnonymousConstants.KinoBearerDefault;
 
-    private readonly Dictionary<string, LiveResolveCacheEntry> _liveResolveCache = new();
     private readonly Dictionary<string, LiveRotationState> _liveRotations = new();
     private CarriedSeed? _carriedLiveSeed;
-
-    private sealed record LiveResolveCacheEntry(DateTimeOffset At, LiveStreamResult Result);
     private sealed record CarriedSeed(SeedEntry Seed, DateTimeOffset At);
     private sealed class LiveRotationState
     {
@@ -77,9 +45,30 @@ public sealed class PortalClient : IDisposable
     public DeviceIdentity Device { get; }
     public PortalProfile Profile { get; }
 
+    /* ─────────── IAuthConfigurable (same pattern as the providers) ─────────── */
+
+    /// <summary>Credentials key (AppSettings.ProviderCredentials["portal"]).</summary>
+    public const string ProviderId = "portal";
+    public string Id => ProviderId;
+    public string DisplayName => "Portal (X1X account)";
+    public ProviderAuthKind AuthKinds => ProviderAuthKind.UserPassword;
+    public string? AuthHint => "Xuper (X1X) portal account — user + password. " +
+                               "When empty the app keeps using anonymous access (device activation / seed pool).";
+
+    /// <summary>Apply account credentials: exchanges them via v8/login and
+    /// switches the backend to the authenticated profile. Returns false when
+    /// the portal rejects the credentials — the session stays as-is.</summary>
+    public async Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(credentials.UserName) || string.IsNullOrEmpty(credentials.Password))
+            return false;
+        var result = await LoginAsync(credentials.UserName.Trim(), credentials.Password, ct).ConfigureAwait(false);
+        return result.ReturnCode == "0" && result.Data is { } ld && !string.IsNullOrEmpty(ld.UserId);
+    }
+
     public PortalClient(string primaryServer, string backupServer, Session session,
                         DeviceIdentity device, bool acceptAllCertificates,
-                        PortalProfile? profile = null)
+                        PortalProfile? profile = null, ProxyConfig? proxy = null)
     {
         Profile = profile ?? PortalProfile.Authenticated;
         PrimaryServer = primaryServer;
@@ -99,8 +88,20 @@ public sealed class PortalClient : IDisposable
             KinoBearer = AnonymousConstants.KinoBearerDefault;
         }
 
-        var handler = BuildHandler(acceptAllCertificates);
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        // Regional egress: route every portal request through the SOCKS5 bridge
+        // when a proxy is configured (the bridge resolves DNS, so the DoH
+        // ConnectCallback is replaced); direct otherwise. Both paths run on a
+        // SocketsHttpHandler with a 5-minute pooled-connection lifetime, exactly
+        // like the other providers.
+        _http = proxy is null
+            ? new HttpClient(BuildHandler(acceptAllCertificates))
+            : ProxySupport.CreateSocketClient(proxy, h =>
+            {
+                h.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                if (acceptAllCertificates)
+                    h.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+            });
+        _http.Timeout = TimeSpan.FromSeconds(20);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(Profile.UserAgent);
     }
 
@@ -309,20 +310,9 @@ public sealed class PortalClient : IDisposable
         return new PortalResult<T>(JsonSerializer.Deserialize<T>(dataJson), returnCode, errorMessage);
     }
 
-	private const string CacheKeyLive      = "cache-live";
-	private const string CacheKeyHome      = "cache-home";
-	private const string CacheKeySlb       = "cache-slb";
-	
-	private static readonly TimeSpan TtlLive   = TimeSpan.FromHours(4);
-	private static readonly TimeSpan TtlHome   = TimeSpan.FromHours(1);
-	private static readonly TimeSpan TtlItem   = TimeSpan.FromHours(6);
-	private static readonly TimeSpan TtlColumn = TimeSpan.FromHours(1);
-	private static readonly TimeSpan TtlSearch = TimeSpan.FromMinutes(15);
-	private static readonly TimeSpan TtlSlb    = TimeSpan.FromHours(1);
-
     /* ─────────────────────────── endpoints ─────────────────────────── */
 
-    public async Task<PortalResult<LoginData>> LoginAsync(string userName, string password, CancellationToken ct = default)
+    public async Task<PortalLoginResult> LoginAsync(string userName, string password, CancellationToken ct = default)
     {
         var bean = new LoginRequest
         {
@@ -338,7 +328,7 @@ public sealed class PortalClient : IDisposable
             if (int.TryParse(l.HeartBeatTime, out var hb)) Session.HeartbeatSeconds = Math.Clamp(hb, 30, 3600);
             Session.TouchSession();
         }
-        return result;
+        return new PortalLoginResult(result.ReturnCode, result.Data, result.ErrorMessage);
     }
 
     public async Task<bool> HeartbeatAsync(CancellationToken ct = default)
@@ -356,47 +346,37 @@ public sealed class PortalClient : IDisposable
         catch (PortalException) { return false; }
     }
 
-    public Task<AuthInfoData?> GetAuthInfoAsync(CancellationToken ct = default) =>
-        PostAsync<AuthInfoData>("/api/portalCore/v9/getAuthInfo", new GetAuthInfoRequest { Lang = "en", Type = "0" }, ct: ct);
-
-    public Task PostLoginOutAsync(CancellationToken ct = default) =>
-        PostAsync<object>("/api/portalCore/v5/loginOut", new SessionRequest(), processResult: false, ct: ct);
-
-	public async Task<GetLiveDataData?> GetLiveDataAsync(string dataVersion = "", string expireTimeStr = "",
-														int columnId = 0, CancellationToken ct = default)
-	{
-		var cacheKey = columnId == 0 ? CacheKeyLive : $"{CacheKeyLive}-{columnId}";
-		var cached = AssetCache.TryGet<GetLiveDataData>(cacheKey, TtlLive);
-		if (cached?.ChannelList is { Count: > 0 }) return cached;
-	
-		GetLiveDataData? fresh;
-		if (Profile.Anonymous)
-		{
-			if (columnId != 0)
-				fresh = await GetLiveDataForColumnAsync(columnId, null, ct).ConfigureAwait(false);
-			else
-			{
-				fresh = null;
-				for (var attempt = 1; attempt <= 2; attempt++)
-				{
-					fresh = await TryGetAllLiveAsync(ct).ConfigureAwait(false);
-					if (fresh?.ChannelList is { Count: > 0 }) break;
-					ResetSessionAfterLiveFailure();
-					var activated = await AnonymousActivateAsync(ct).ConfigureAwait(false);
-					if (!activated) break;
-				}
-			}
-		}
-		else
-		{
-			fresh = await PostAsync<GetLiveDataData>("/api/portalCore/v6/getLiveData",
-				new GetLiveDataRequest { DataVersion = dataVersion, ExpireTimeStr = expireTimeStr, ColumnId = columnId },
-				ct: ct).ConfigureAwait(false);
-		}
-	
-		if (fresh?.ChannelList is { Count: > 0 }) AssetCache.Put(cacheKey, fresh);
-		return fresh;
-	}
+    public async Task<GetLiveDataData?> GetLiveDataAsync(string dataVersion = "", string expireTimeStr = "",
+ 														int columnId = 0, CancellationToken ct = default)
+ 	{
+ 		// No client-side caching: the UI owns the catalogue cache (ListCache /
+ 		// in-memory lists), exactly as with the other providers.
+ 		GetLiveDataData? fresh;
+ 		if (Profile.Anonymous)
+ 		{
+ 			if (columnId != 0)
+ 				fresh = await GetLiveDataForColumnAsync(columnId, null, ct).ConfigureAwait(false);
+ 			else
+ 			{
+ 				fresh = null;
+ 				for (var attempt = 1; attempt <= 2; attempt++)
+ 				{
+ 					fresh = await TryGetAllLiveAsync(ct).ConfigureAwait(false);
+ 					if (fresh?.ChannelList is { Count: > 0 }) break;
+ 					ResetSessionAfterLiveFailure();
+ 					var activated = await AnonymousActivateAsync(ct).ConfigureAwait(false);
+ 					if (!activated) break;
+ 				}
+ 			}
+ 		}
+ 		else
+ 		{
+ 			fresh = await PostAsync<GetLiveDataData>("/api/portalCore/v6/getLiveData",
+ 				new GetLiveDataRequest { DataVersion = dataVersion, ExpireTimeStr = expireTimeStr, ColumnId = columnId },
+ 				ct: ct).ConfigureAwait(false);
+ 		}
+ 		return fresh;
+ 	}
 
     private async Task<GetLiveDataData?> TryGetAllLiveAsync(CancellationToken ct)
     {
@@ -504,19 +484,11 @@ public sealed class PortalClient : IDisposable
                 Type = Profile.Anonymous ? "1" : "0",
             }, ct: ct);
 
-	public async Task<SlbInfoData> GetSlbInfoAsync(bool forLive = true, CancellationToken ct = default)
-	{
-		// Live CDN tokens are short-lived (minutes); caching them guarantees 403.
-		// Only cache the VOD-side SLB (its tokens are stable per contentId).
-		var cacheKey = forLive ? CacheKeySlb + "-live" : CacheKeySlb + "-vod";
-		if (!forLive)
-		{
-			var cached = AssetCache.TryGet<SlbInfoData>(cacheKey, TtlSlb);
-			if (cached?.CdnList is { Count: > 0 }) return cached;
-		}
-	
-	
-		SlbInfoData fresh;
+ 	public async Task<SlbInfoData> GetSlbInfoAsync(bool forLive = true, CancellationToken ct = default)
+ 	{
+ 		// No caching: CDN tokens are short-lived and the UI already keeps the
+ 		// resolved SLB in memory for the session.
+ 		SlbInfoData fresh;
 		if (Profile.Anonymous)
 		{
 			var req = new GetSlbInfoRequest
@@ -565,80 +537,54 @@ public sealed class PortalClient : IDisposable
 	
 		// Cache only VOD (its tokens are per-contentId, not short-lived).
 		// Live tokens are short-lived (minutes) — caching them guarantees 403 on retry.
-		if (!forLive && fresh.CdnList is { Count: > 0 })
-			AssetCache.Put(cacheKey, fresh);
-
-
-		return fresh;
+ 		return fresh;
 	}
 
-	public async Task<GetHomeData?> GetHomeAsync(string homePageCode = "", string version = "", CancellationToken ct = default)
-	{
-		var cached = AssetCache.TryGet<GetHomeData>(CacheKeyHome, TtlHome);
-		if (cached?.RecommendList is { Count: > 0 }) return cached;
-	
-		GetHomeData? fresh;
-		if (Profile.Anonymous)
-		{
-			var next = await GetNextColumnsAsync("masnew_featured", version, 1, 60, ct).ConfigureAwait(false);
-			fresh = next is null ? null : new GetHomeData { RecommendList = next.RecommendList, Version = next.Version };
-		}
-		else
-		{
-			fresh = await PostAsync<GetHomeData>("/api/portalCore/getHome",
-				new GetHomeRequest { HomePageCode = homePageCode, Version = version }, ct: ct).ConfigureAwait(false);
-		}
-	
-		if (fresh?.RecommendList is { Count: > 0 }) AssetCache.Put(CacheKeyHome, fresh);
-		return fresh;
-	}
+ 	public async Task<GetHomeData?> GetHomeAsync(string homePageCode = "", string version = "", CancellationToken ct = default)
+ 	{
+ 		// No caching: the UI owns the home-section cache.
+ 		GetHomeData? fresh;
+ 		if (Profile.Anonymous)
+ 		{
+ 			var next = await GetNextColumnsAsync("masnew_featured", version, 1, 60, ct).ConfigureAwait(false);
+ 			fresh = next is null ? null : new GetHomeData { RecommendList = next.RecommendList, Version = next.Version };
+ 		}
+ 		else
+ 		{
+ 			fresh = await PostAsync<GetHomeData>("/api/portalCore/getHome",
+ 				new GetHomeRequest { HomePageCode = homePageCode, Version = version }, ct: ct).ConfigureAwait(false);
+ 		}
+ 		return fresh;
+ 	}
 
-	public async Task<GetNextColumnData?> GetNextColumnsAsync(string columnCode, string version = "", int pageNum = 1, int pageSize = 30, CancellationToken ct = default)
-	{
-		var cacheKey = $"column:{columnCode}:{pageNum}:{pageSize}";
-		var cached = AssetCache.TryGet<GetNextColumnData>(cacheKey, TtlColumn);
-		if (cached?.RecommendList is { Count: > 0 }) return cached;
-	
-		var fresh = await PostAsync<GetNextColumnData>("/api/portalCore/getNextColumns",
-			new GetNextColumnsRequest { ColumnCode = columnCode, Version = version, PageNum = pageNum, PageSize = pageSize }, ct: ct).ConfigureAwait(false);
-	
-		if (fresh?.RecommendList is { Count: > 0 }) AssetCache.Put(cacheKey, fresh);
-		return fresh;
-	}
+ 	public async Task<GetNextColumnData?> GetNextColumnsAsync(string columnCode, string version = "", int pageNum = 1, int pageSize = 30, CancellationToken ct = default)
+ 	{
+ 		// No caching: the UI pages columns itself (ColumnState).
+ 		return await PostAsync<GetNextColumnData>("/api/portalCore/getNextColumns",
+ 			new GetNextColumnsRequest { ColumnCode = columnCode, Version = version, PageNum = pageNum, PageSize = pageSize }, ct: ct).ConfigureAwait(false);
+ 	}
 
     public Task<GetColumnContentsData?> GetColumnContentsAsync(int columnId, int pageNum = 1, int pageSize = 30, CancellationToken ct = default) =>
         PostAsync<GetColumnContentsData>("/api/portalCore/v3/getColumnContents",
             new GetColumnContentsRequest { ColumnId = columnId, PageNum = pageNum, PageSize = pageSize }, ct: ct);
 
-	public async Task<SearchByNameData?> SearchByNameAsync(string value, int pageNum = 1, int pageSize = 30, CancellationToken ct = default)
-	{
-		var cacheKey = $"search:{value.ToLowerInvariant()}:{pageNum}:{pageSize}";
-		var cached = AssetCache.TryGet<SearchByNameData>(cacheKey, TtlSearch);
-		if (cached is not null) return cached;
-	
-		var fresh = await PostAsync<SearchByNameData>("/api/portalCore/v3/searchByName",
-			new SearchByNameRequest { Value = value, PageNum = pageNum, PageSize = pageSize }, ct: ct).ConfigureAwait(false);
-	
-		if (fresh is not null) AssetCache.Put(cacheKey, fresh);
-		return fresh;
-	}
+ 	public async Task<SearchByNameData?> SearchByNameAsync(string value, int pageNum = 1, int pageSize = 30, CancellationToken ct = default)
+ 	{
+ 		// No caching: every search hits the portal.
+ 		return await PostAsync<SearchByNameData>("/api/portalCore/v3/searchByName",
+ 			new SearchByNameRequest { Value = value, PageNum = pageNum, PageSize = pageSize }, ct: ct).ConfigureAwait(false);
+ 	}
 
 	public async Task<GetItemDataData?> GetItemDataAsync(string contentId, CancellationToken ct = default)
 	{
 		if (string.IsNullOrEmpty(contentId)) return null;
-		var cacheKey = $"item:{contentId}";
-		var cached = AssetCache.TryGet<GetItemDataData>(cacheKey, TtlItem);
-		if (cached?.AssetData is not null) return cached;
-	
-		var fresh = await PostAsync<GetItemDataData>("/api/portalCore/v4/getItemData",
+		// No caching: the UI fetches item data on demand.
+		return await PostAsync<GetItemDataData>("/api/portalCore/v4/getItemData",
 			new GetItemDataRequest
 			{
 				ContentId = contentId,
 				MacAddr = Profile.Anonymous ? AnonymousConstants.FixedMac : Device.Mac,
 			}, ct: ct).ConfigureAwait(false);
-	
-		if (fresh?.AssetData is not null) AssetCache.Put(cacheKey, fresh);
-		return fresh;
 	}
 
     public Task<StartPlayVodData?> StartPlayVodAsync(string contentId, string seriesContentId = "", int[]? episodeNumberList = null, int startTime = 0, string authType = "", int? columnId = null, CancellationToken ct = default) =>
@@ -761,7 +707,6 @@ public sealed class PortalClient : IDisposable
     private void ResetSessionAfterLiveFailure()
     {
         Session.Reset();
-        _liveResolveCache.Clear();
     }
 
     private async Task RefreshSeedsAsync(CancellationToken ct)
@@ -851,42 +796,48 @@ public sealed class PortalClient : IDisposable
 
     /* ────────────────── anonymous live resolve ────────────────── */
 
-    public async Task<LiveStreamResult?> ResolveLiveAsync(string channelCode, bool force = false, CancellationToken ct = default)
+    public async Task<LiveStreamResult?> ResolveLiveAsync(string channelCode, CancellationToken ct = default)
     {
-        if (!Profile.Anonymous)
-            throw new InvalidOperationException("ResolveLiveAsync is for anonymous mode only");
-        if (SeedPool is null) throw new InvalidOperationException("SeedPool not initialized");
+        // Profile-agnostic: the same signed-CDN resolve path serves both the
+        // anonymous session (seed rotation / re-activation on failure) and an
+        // authenticated account session (direct startPlayLive).
         if (string.IsNullOrEmpty(channelCode)) return null;
 
-        if (!force && _liveResolveCache.TryGetValue(channelCode, out var cached) &&
-            DateTimeOffset.UtcNow - cached.At < TimeSpan.FromMilliseconds(AnonymousConstants.LiveResolveCacheMs))
-            return cached.Result;
-
-        if (_carriedLiveSeed is { } cs && DateTimeOffset.UtcNow - cs.At < TimeSpan.FromHours(1))
-            if (!Session.IsSeed || (Session.CurrentSeed is not null &&
-                SeedPool.SeedIdentity(Session.CurrentSeed) != SeedPool.SeedIdentity(cs.Seed)))
-                AdoptSeed(cs.Seed);
-
-        if (!_liveRotations.TryGetValue(channelCode, out var rot))
+        LiveAddress? address;
+        if (Profile.Anonymous)
         {
-            rot = new LiveRotationState();
-            _liveRotations[channelCode] = rot;
-        }
-        if (Session.IsSeed && Session.CurrentSeed is not null)
-            rot.TriedSeeds.Add(SeedPool.SeedIdentity(Session.CurrentSeed));
+            if (SeedPool is null) throw new InvalidOperationException("SeedPool not initialized");
+            if (_carriedLiveSeed is { } cs && DateTimeOffset.UtcNow - cs.At < TimeSpan.FromHours(1))
+                if (!Session.IsSeed || (Session.CurrentSeed is not null &&
+                    SeedPool.SeedIdentity(Session.CurrentSeed) != SeedPool.SeedIdentity(cs.Seed)))
+                    AdoptSeed(cs.Seed);
 
-        if (!Session.HasSession)
+            if (!_liveRotations.TryGetValue(channelCode, out var rot))
+            {
+                rot = new LiveRotationState();
+                _liveRotations[channelCode] = rot;
+            }
+            if (Session.IsSeed && Session.CurrentSeed is not null)
+                rot.TriedSeeds.Add(SeedPool.SeedIdentity(Session.CurrentSeed));
+
+            if (!Session.HasSession)
+            {
+                var ok = await AnonymousActivateAsync(ct).ConfigureAwait(false);
+                if (!ok) return null;
+            }
+
+            address = await TryStartPlayLiveWithRotationAsync(channelCode, rot, ct).ConfigureAwait(false);
+            if (Session.IsSeed && Session.CurrentSeed is not null)
+                _carriedLiveSeed = new CarriedSeed(Session.CurrentSeed, DateTimeOffset.UtcNow);
+            _liveRotations.Remove(channelCode);
+        }
+        else
         {
-            var ok = await AnonymousActivateAsync(ct).ConfigureAwait(false);
-            if (!ok) return null;
+            if (!Session.HasSession) return null;
+            var (_, addr) = await FirstCallStartPlayLiveAsync(channelCode, ct).ConfigureAwait(false);
+            address = addr;
         }
-
-        var address = await TryStartPlayLiveWithRotationAsync(channelCode, rot, ct).ConfigureAwait(false);
         if (address is null) return null;
-
-        if (Session.IsSeed && Session.CurrentSeed is not null)
-            _carriedLiveSeed = new CarriedSeed(Session.CurrentSeed, DateTimeOffset.UtcNow);
-        _liveRotations.Remove(channelCode);
 
         var slb = await GetSlbInfoAsync(forLive: true, ct: ct).ConfigureAwait(false);
         var cdns = LiveCdnsOf(slb);
@@ -906,8 +857,8 @@ public sealed class PortalClient : IDisposable
             ["Content-Auth"]    = contentAuth,
             ["Content-License"] = license,
             ["User-Agent"]      = "Ranger/4.9.4-17294ac0",
-            ["App"]             = "com.android.msandroid",
-            ["App-Version"]     = "49902",
+            ["App"]             = Profile.AppId,
+            ["App-Version"]     = Profile.ApkVer,
             ["X-Buffer"]        = "0",
         };
         var backups = cdns.Skip(1).Select(c => $"http://{c.CflHost}/live/{playCode}.m3u8").ToList();
@@ -918,14 +869,6 @@ public sealed class PortalClient : IDisposable
             Headers = headers, BackupUrls = backups,
         };
 
-        _liveResolveCache[channelCode] = new LiveResolveCacheEntry(DateTimeOffset.UtcNow, result);
-        if (_liveResolveCache.Count > AnonymousConstants.LiveResolveCacheMax)
-        {
-            var oldest = _liveResolveCache.OrderBy(kv => kv.Value.At)
-                .Take(_liveResolveCache.Count - AnonymousConstants.LiveResolveCacheMax)
-                .Select(kv => kv.Key).ToList();
-            foreach (var k in oldest) _liveResolveCache.Remove(k);
-        }
         return result;
     }
 
@@ -976,7 +919,7 @@ public sealed class PortalClient : IDisposable
             {
                 var result = await PostAsync<StartPlayLiveData>(
                     "/api/portalCore/v4/startPlayLive",
-                    new StartPlayLiveRequest { ChannelCode = channelCode, Type = "1", ColumnId = col },
+                    new StartPlayLiveRequest { ChannelCode = channelCode, Type = Profile.Anonymous ? "1" : "0", ColumnId = col },
                     ct: ct).ConfigureAwait(false);
                 if (result?.LiveAddressList is { Count: > 0 } list)
                 {
@@ -1068,13 +1011,15 @@ public sealed class PortalClient : IDisposable
         string qualityPref = "auto", bool hevcOk = true, bool uhdOk = false,
         CancellationToken ct = default)
     {
-        if (!Profile.Anonymous)
-            throw new InvalidOperationException("ResolveVodAnonymousAsync requires PortalProfile.AnonymousProfile");
+        // Profile-agnostic: same signed-CDN resolve for anonymous and account
+        // sessions (the name is historical).
         if (string.IsNullOrEmpty(contentId))
             throw new PortalException("no-contentId", "contentId is empty");
 
         if (!Session.HasSession)
         {
+            if (!Profile.Anonymous)
+                throw new PortalException("no-session", "no account session — sign in first");
             var activated = await AnonymousActivateAsync(ct).ConfigureAwait(false);
             if (!activated)
                 throw new PortalException("no-session", "anonymous activation failed");
@@ -1089,7 +1034,7 @@ public sealed class PortalClient : IDisposable
                 StartTime = 0,
                 AuthType = "",
                 ColumnId = 0,
-                Type = "1",
+                Type = Profile.Anonymous ? "1" : "0",
             },
             processResult: false, ct: ct).ConfigureAwait(false);
 
@@ -1137,8 +1082,8 @@ public sealed class PortalClient : IDisposable
             ["Content-Auth"]    = auth,
             ["Content-License"] = license,
             ["User-Agent"]      = "Ranger/4.9.4-17294ac0",
-            ["App"]             = "com.android.msandroid",
-            ["App-Version"]     = "49920",
+            ["App"]             = Profile.AppId,
+            ["App-Version"]     = Profile.ApkVer,
         };
 
         var headers = MakeHeaders(validCdns[0].Auth);
@@ -1334,9 +1279,4 @@ public sealed class PortalClient : IDisposable
         return r.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? r : "https://" + r;
     }
 	
-	public void InvalidateLiveCache(string? channelCode = null)
-	{
-		if (string.IsNullOrEmpty(channelCode)) _liveResolveCache.Clear();
-		else _liveResolveCache.Remove(channelCode);
-	}
 }

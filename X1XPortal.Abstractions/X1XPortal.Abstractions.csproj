@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Abstractions</AssemblyName>
+    <RootNamespace>X1XPortalClient.Abstractions</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Content-provider contracts for X1X Portal Client: search, playback sessions and the plugin host.</Description>
+  </PropertyGroup>
+
+</Project>

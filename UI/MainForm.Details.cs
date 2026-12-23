@@ -1,4 +1,5 @@
 using System.Text;
+using X1XPortalClient.Abstractions;
 using X1XPortalClient.Crypto;
 using X1XPortalClient.Portal;
 using X1XPortalClient.Relay;
@@ -42,7 +43,12 @@ public sealed partial class MainForm
         _currentChannel = null;
         _currentAsset = null;
         _currentVod = null;
-        _currentCandidates.Clear();
+        _currentProviderHit = null;
+        _currentProviderDetails = null;
+        _currentProvider = null;
+        _providerQualities.Clear();
+        _providerAudios.Clear();
+        _providerSubs.Clear();
         _lblTitle.Text = "Nothing selected";
         _pic.Image = null;
         _cboEpisode.Items.Clear();
@@ -55,12 +61,14 @@ public sealed partial class MainForm
 
     /* ════════════════════════════ live channels ════════════════════════════ */
 
-    private void OnChannelSelected()
+    /// <summary>Selection handler for the virtual channel list: the index
+    /// comes from the SelectedIndexChanged event (SelectedItems is not
+    /// accessible in virtual mode) and indexes the filtered row list.</summary>
+    private void OnChannelSelected(int index)
     {
         if (_loading) return;
-        if (_lvChannels.SelectedItems.Count == 0) return;
-        if (_lvChannels.SelectedItems[0].Tag is not Channel channel) return;
-        _ = SelectChannelAsync(channel);
+        if (index < 0 || index >= _liveFiltered.Count) return;
+        _ = SelectChannelAsync(_liveFiltered[index]);
     }
 
     private async Task SelectChannelAsync(Channel c)
@@ -70,6 +78,14 @@ public sealed partial class MainForm
         _currentChannel = c;
         _currentAsset = null;
         _currentVod = null;
+        // leaving a provider selection: clear its state so Play does not route
+        // into the provider path ("select quality first")
+        _currentProviderHit = null;
+        _currentProviderDetails = null;
+        _currentProvider = null;
+        _providerQualities.Clear();
+        _providerAudios.Clear();
+        _providerSubs.Clear();
 
         _lblTitle.Text = c.Name ?? "";
         _pic.Image = null;
@@ -141,9 +157,31 @@ public sealed partial class MainForm
     private static string LiveQualityLabel(LiveAddress la)
     {
         var q = string.IsNullOrWhiteSpace(la.Quality) ? "auto" : $"Q{la.Quality}";
-        var ext = PlaybackResolver.GuessExtension(la.AvFormat);
+        var ext = GuessExtension(la.AvFormat);
         return $"{q} · {ext}{(string.IsNullOrEmpty(la.Tag) ? "" : $" · {la.Tag}")}";
     }
+
+    /// <summary>Stream extension for a portal format string ("m3u8"/"ts"/…;
+    /// empty → m3u8).</summary>
+    private static string GuessExtension(string? format)
+    {
+        var f = (format ?? "").Trim();
+        if (f.Contains("hls", StringComparison.OrdinalIgnoreCase) || f.Contains("m3u8", StringComparison.OrdinalIgnoreCase)) return "m3u8";
+        if (f.Length == 0) return "m3u8";
+        return f.ToLowerInvariant().StartsWith(".") ? f[1..] : f.ToLowerInvariant();
+    }
+
+    /// <summary>Human name of a CDN digital type (diagnostics panel).</summary>
+    private static string CdnTypeName(string? digital) => digital switch
+    {
+        "1" => "icdn",
+        "2" => "wangsu",
+        "3" => "qiniu",
+        "4" => "aws",
+        "5" => "pcdn",
+        "6" => "peerstar",
+        _ => digital ?? "?",
+    };
 
     /// <summary>Short source/format label for a community channel's stream combo.</summary>
     private static string GuessCommunityLabel(Channel c)
@@ -155,13 +193,22 @@ public sealed partial class MainForm
 
     /* ════════════════════════════ VOD assets ════════════════════════════ */
 
-    private void OnAssetSelected(IReadOnlyList<AssetItem> source)
+    /// <summary>Selection handler for the virtual Movies &amp; Series list:
+    /// routes the row's tag — a portal AssetItem or a provider suggestion hit —
+    /// to the matching detail loader.</summary>
+    private void OnAssetSelected(int index)
     {
         if (_loading) return;
-        var lv = ReferenceEquals(source, _currentAssets) ? _lvAssets : _lvSearch;
-        if (lv.SelectedItems.Count == 0) return;
-        if (lv.SelectedItems[0].Tag is not AssetItem asset) return;
-        _ = SelectAssetAsync(asset);
+        if (index < 0 || index >= _vodRows.Count) return;
+        switch (_vodRows[index].Tag)
+        {
+            case ProviderSearchHit hit:
+                _ = SelectProviderAsync(hit);
+                break;
+            case AssetItem asset:
+                _ = SelectAssetAsync(asset);
+                break;
+        }
     }
 
     private async Task SelectAssetAsync(AssetItem asset)
@@ -171,6 +218,14 @@ public sealed partial class MainForm
         _currentChannel = null;
         _currentAsset = asset;
         _currentVod = null;
+        // leaving a provider selection: clear its state so Play does not route
+        // into the provider path ("select quality first")
+        _currentProviderHit = null;
+        _currentProviderDetails = null;
+        _currentProvider = null;
+        _providerQualities.Clear();
+        _providerAudios.Clear();
+        _providerSubs.Clear();
 
         _lblTitle.Text = asset.Name ?? "";
         _pic.Image = null;
@@ -262,7 +317,6 @@ public sealed partial class MainForm
         _cboSubtitle.Items.Clear();
         _cboAudio.Items.Clear();
         _cboStream.Items.Clear();
-        _currentCandidates.Clear();
 
         foreach (var g in ep.Value.TotalMovieList ?? new List<QualityGroup>())
             _cboQuality.Items.Add(new ComboItem<QualityGroup>(VodQualityLabel(g), g));
@@ -388,7 +442,6 @@ public sealed partial class MainForm
         if (_currentChannel is { IsDirect: true } dc)
         {
             _cboStream.Items.Clear();
-            _currentCandidates.Clear();
             var headers = dc.DirectHeaders is { Count: > 0 }
                 ? $" (headers: {string.Join(", ", dc.DirectHeaders.Keys)})"
                 : "";
@@ -401,23 +454,13 @@ public sealed partial class MainForm
 
         if (_currentChannel is { } ch && _cboQuality.SelectedItem is ComboItem<LiveAddress> la)
         {
-            if (_client.Profile.Anonymous)
-            {
-                _cboStream.Items.Clear();
-                _cboStream.Items.Add(new ComboItem<Candidate>(
-                    "Live stream (resolved on Play)",
-                    new Candidate("anonymous-live", "", "")));
-                if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
-                return;
-            }
-            var source = new PlaySource(
-                ch.Name ?? "live",
-                la.Value.PlayCode ?? "",
-                la.Value.License ?? "",
-                la.Value.Tag ?? "",
-                la.Value.Quality ?? "",
-                la.Value.AvFormat ?? "");
-            FillCandidates(source, _settings.LiveUrlTemplate);
+            // Portal live: the backend signs the CDN URL at play time — no
+            // template, no pre-built candidates.
+            _cboStream.Items.Clear();
+            _cboStream.Items.Add(new ComboItem<Candidate>(
+                "Live stream (resolved on Play)",
+                new Candidate("portal-live", "", "")));
+            if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
             return;
         }
 
@@ -425,7 +468,6 @@ public sealed partial class MainForm
         {
             _cboAudio.Items.Clear();
             _cboStream.Items.Clear();
-            _currentCandidates.Clear();
             foreach (var m in group.Value.MovieList ?? new List<MediaSource>())
             {
                 var raw = (m.AudioInfo ?? "").Trim();
@@ -470,54 +512,33 @@ public sealed partial class MainForm
         if (license is null)
         {
             _cboStream.Items.Clear();
-            _currentCandidates.Clear();
             _txtInfo.AppendText("\r\n(no license in movieList entry — cannot resolve a stream)");
             return;
         }
 
-        if (_client.Profile.Anonymous)
-        {
-            _cboStream.Items.Clear();
-            _cboStream.Items.Add(new ComboItem<Candidate>(
-                $"Track: Q{media.Quality} / {opt.Value.Label} (resolved on Play)",
-                new Candidate("anonymous", "", "")));
-            if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
-            return;
-        }
-
-        var source = new PlaySource(
-            _currentAsset?.Name ?? "vod",
-            media.ContentId ?? "",
-            license.License ?? "",
-            license.Tag ?? "",
-            media.Quality ?? "",
-            media.VideoFormat ?? "");
-        FillCandidates(source, _settings.VodUrlTemplate);
-    }
-
-    private void FillCandidates(PlaySource source, string template)
-    {
-        _currentCandidates = PlaybackResolver.BuildCandidates(source, _slb, template);
+        // Portal VOD: same resolve-on-play path as live (any profile).
         _cboStream.Items.Clear();
-        foreach (var cand in _currentCandidates)
-            _cboStream.Items.Add(new ComboItem<Candidate>(cand.Name, cand));
-        if (_cboStream.Items.Count > 0)
-        {
-            _cboStream.SelectedIndex = 0;
-            SetStatus($"{_currentCandidates.Count} stream URL candidates built from the CDN list.");
-        }
-        else
-        {
-            _cboStream.Items.Add(new ComboItem<Candidate>("no CDN data — reload the CDN list?", new Candidate("none", "", "")));
-            _cboStream.SelectedIndex = 0;
-            SetStatus("No CDN list loaded yet (Data → Reload CDN list).");
-        }
+        _cboStream.Items.Add(new ComboItem<Candidate>(
+            $"Track: Q{media.Quality} / {opt.Value.Label} (resolved on Play)",
+            new Candidate("portal-vod", "", "")));
+        if (_cboStream.Items.Count > 0) _cboStream.SelectedIndex = 0;
     }
 
     /* ════════════════════════════ columns / search ════════════════════════════ */
 
     private async Task OnColumnSelectedAsync(TreeNode node)
     {
+        // the all-sources node shows the merged suggestion feed instead of a
+        // portal column
+        if (node.Tag as string == "__SUGGESTED__")
+        {
+            _vodShowSuggestions = true;
+            _currentAssets = new List<AssetItem>();
+            ApplyAssetFilter();
+            SetStatus($"Suggested — all sources: {_vodSuggestions.Count} provider suggestion(s).");
+            return;
+        }
+        _vodShowSuggestions = false;
         switch (node.Tag)
         {
             case HomeSection section:
@@ -582,24 +603,53 @@ public sealed partial class MainForm
     {
         var q = _txtSearch.Text.Trim();
         if (q.Length == 0) return;
+        var where = _cboSearchWhere.SelectedItem?.ToString() ?? "Portal";
+        if (where == "Portal")
+        {
+            await SearchPortalAsync(q);
+            return;
+        }
+
+        // provider scope(s): "Ambas" = portal + every provider plugin; otherwise
+        // just the selected provider. Results land in one unified list.
+        var providerIds = where == "Ambas"
+            ? _providers.Providers.Select(p => p.Id).ToList()
+            : new List<string> { where };
+        _lvSearch.BeginUpdate();
+        _lvSearch.Items.Clear();
+        _lvSearch.EndUpdate();
+
+        if (where == "Ambas")
+            SetStatus($"Searching “{q}” in portal and all providers …");
+        foreach (var pid in providerIds)
+        {
+            if (ProviderById(pid) is { } provider)
+                _ = RunProviderSearchAsync(provider, q, CancellationToken.None);
+        }
+        if (where == "Ambas")
+            await SearchPortalAsync(q);
+    }
+
+    private async Task SearchPortalAsync(string q)
+    {
         SetStatus($"Searching “{q}” (v3/searchByName) …");
         try
         {
             var data = await _client.SearchByNameAsync(q, 1, 60);
             _lvSearch.BeginUpdate();
-            _lvSearch.Items.Clear();
+            if (_cboSearchWhere.SelectedItem?.ToString() != "Ambas") _lvSearch.Items.Clear();
             var total = 0;
             foreach (var group in data?.SearchItemList ?? new List<SearchItemGroup>())
                 foreach (var item in group.ItemList ?? new List<AssetItem>())
                 {
-                    var lvi = AssetItemToListItem(item);
+                    var lvi = AssetSearchItemToListItem(item);
                     if (!string.IsNullOrWhiteSpace(group.ProgramType) && TypeLabel(item) != group.ProgramType.ToLowerInvariant())
-                        lvi.SubItems[1].Text = group.ProgramType;
+                        lvi.SubItems[2].Text = group.ProgramType;   // Type column (Src=icon, Title, Type, …)
                     _lvSearch.Items.Add(lvi);
                     total++;
                 }
             _lvSearch.EndUpdate();
-            SetStatus(total > 0 ? $"{total} result(s)." : "No results.");
+            SetStatus(total > 0 ? $"{total} portal result(s)." : "No portal results.");
         }
         catch (Exception ex) { SetStatus("Search failed: " + ex.Message); }
     }
@@ -608,12 +658,18 @@ public sealed partial class MainForm
 
     private Candidate? SelectedCandidate()
     {
-        if (_cboStream.SelectedItem is ComboItem<Candidate> c && !string.IsNullOrEmpty(c.Value.Url)) return c.Value;
-        return _currentCandidates.Count > 0 ? _currentCandidates[0] : null;
+        return _cboStream.SelectedItem is ComboItem<Candidate> c && !string.IsNullOrEmpty(c.Value.Url) ? c.Value : null;
     }
 
     private async Task PlayCurrentAsync()
     {
+        // ── provider search result: play the provider-resolved rendition ──
+        if (_currentProviderHit is { } ph && _currentProviderDetails is not null)
+        {
+            await PlayProviderAsync();
+            return;
+        }
+
         // ── community channel: direct URL, optionally through the local proxy
         //    so per-entry headers (User-Agent / Referer) are honoured ──
         if (_currentChannel is { IsDirect: true } dc && !string.IsNullOrEmpty(dc.DirectUrl))
@@ -637,7 +693,8 @@ public sealed partial class MainForm
                 {
                     SetStatus("Playing community channel: " + playUrl);
                 }
-                PlayerLauncher.Play(player, playUrl, DownloadSubtitleIfNeeded(), null, _settings, isLive: true);
+                PlayerLauncher.Play(player, playUrl, DownloadSubtitleIfNeeded(), null, _settings, isLive: true,
+                    proxyUrl: ProxyUrlForProvider(dc.Source ?? ""));
             }
             catch (Exception ex)
             {
@@ -647,13 +704,14 @@ public sealed partial class MainForm
             return;
         }
 
-        if (_client.Profile.Anonymous && _currentChannel is { } ch && !string.IsNullOrEmpty(ch.ChannelCode))
+        // ── portal content: resolve the signed stream URL at play time ──
+        // (same path for anonymous and account sessions — no URL templates)
+        if (_currentChannel is { } ch && !string.IsNullOrEmpty(ch.ChannelCode))
         {
             try
             {
-                SetStatus("Resolving live channel (anonymous) …");
-				_client.InvalidateLiveCache(ch.ChannelCode!);   // or a no-arg version clearing all
-                var live = await _client.ResolveLiveAsync(ch.ChannelCode!).ConfigureAwait(false);
+                SetStatus("Resolving live channel …");
+                var live = await _client.ResolveLiveAsync(ch.ChannelCode!);
                 if (live is not null)
                 {
 					var player = PlayerLauncher.EnsurePlayer(this, _settings);
@@ -678,18 +736,51 @@ public sealed partial class MainForm
                     SetStatus("Playing live via DoH proxy: " + proxyUrl);
                     return;
                 }
-                SetStatus("Anonymous live resolve failed — falling back to URL templates.");
+                SetStatus("Live resolve returned no stream.");
             }
-            catch (Exception ex) { SetStatus("Anonymous live resolve error: " + ex.Message); }
+            catch (Exception ex) { SetStatus("Live resolve error: " + ex.Message); }
         }
 
-        if (_client.Profile.Anonymous && _currentAsset is { } asset && !string.IsNullOrEmpty(asset.ContentId))
+        if (_currentAsset is { } asset && !string.IsNullOrEmpty(asset.ContentId))
         {
             await PlayAnonymousVodAsync(asset);
             return;
         }
 
-        await PlayCurrentAsync2();
+        if (SelectedCandidate() is { } candidate)
+        {
+            await PlayUrlCandidateAsync(candidate);
+            return;
+        }
+        SetStatus("Select a channel, movie or series first.");
+    }
+
+    private async Task PlayUrlCandidateAsync(Candidate candidate)
+    {
+        try
+        {
+            var player = PlayerLauncher.EnsurePlayer(this, _settings);
+            if (player is null) return;
+
+            string? audioLang = null;
+            if (_cboAudio.SelectedItem is ComboItem<AudioOption> opt && !string.IsNullOrEmpty(opt.Value.Lang))
+                audioLang = opt.Value.Lang;
+
+            _mediaProxy ??= new MediaProxy();
+            try { _mediaProxy.Start(); } catch { }
+            var token = _mediaProxy.Add(candidate.Url, new Dictionary<string, string>(), 0, candidate.Detail,
+                null, isLive: _currentChannel is { } ch && !string.IsNullOrEmpty(ch.ChannelCode), is247: false);
+
+            var proxyUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
+            var subtitlePath = DownloadSubtitleIfNeeded();
+            PlayerLauncher.Play(player, proxyUrl, subtitlePath, audioLang, _settings,
+                isLive: _currentChannel is { } ch2 && !string.IsNullOrEmpty(ch2.ChannelCode));
+            SetStatus($"Playing {candidate.Name}: {candidate.Url}");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Playback error: " + ex.Message);
+        }
     }
 
     private async Task PlayAnonymousVodAsync(AssetItem asset)
@@ -714,8 +805,7 @@ public sealed partial class MainForm
                 selectedAudioLang = opt.Value.Lang;
             }
 
-            var result = await _client.ResolveVodAnonymousAsync(contentId, seriesContentId, preferred)
-                .ConfigureAwait(false);
+            var result = await _client.ResolveVodAnonymousAsync(contentId, seriesContentId, preferred);
 
 			var player = PlayerLauncher.EnsurePlayer(this, _settings);
 			if (player is null) return;
@@ -739,34 +829,6 @@ public sealed partial class MainForm
             SetStatus("Anonymous VOD error: " + ex.Message);
             MessageBox.Show(this, "VOD resolve failed:\n\n" + ex.Message,
                 "Playback", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
-
-    private async Task PlayCurrentAsync2()
-    {
-        var candidate = SelectedCandidate();
-        if (candidate is null)
-        {
-            SetStatus("No stream URL — select a channel/movie first (and load the CDN list).");
-            return;
-        }
-        try
-        {
-			var player = PlayerLauncher.EnsurePlayer(this, _settings);
-			if (player is null) return;
-			
-            string? audioLang = null;
-            if (_cboAudio.SelectedItem is ComboItem<AudioOption> opt && !string.IsNullOrEmpty(opt.Value.Lang))
-                audioLang = opt.Value.Lang;
-
-            var subtitlePath = DownloadSubtitleIfNeeded();
-			PlayerLauncher.Play(player, candidate.Url, subtitlePath, audioLang, _settings);
-            SetStatus("Launched in Player: " + (candidate.Url.Length > 96 ? candidate.Url[..96] + "…" : candidate.Url));
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, "Could not start Player:\n\n" + ex.Message, "Playback",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -829,6 +891,49 @@ public sealed partial class MainForm
     private void ShowPlaybackData()
     {
         var sb = new StringBuilder();
+        if (_currentProviderHit is { } ph && _currentProviderDetails is { } pd)
+        {
+            sb.AppendLine($"{ph.ProviderId.ToUpperInvariant()} PROVIDER CONTENT");
+            sb.AppendLine($"title: {pd.Title}");
+            sb.AppendLine($"item: {ph.ItemId}");
+            if (!string.IsNullOrEmpty(pd.Author)) sb.AppendLine($"channel: {pd.Author}");
+            sb.AppendLine($"duration(s): {pd.LengthSeconds}   live: {pd.IsLive}");
+            if (!string.IsNullOrEmpty(ph.DurationText)) sb.AppendLine($"duration: {ph.DurationText}");
+            if (!string.IsNullOrEmpty(ph.ExtraText)) sb.AppendLine($"{ph.ExtraText}");
+            if (pd.Qualities.Count > 0)
+            {
+                sb.AppendLine($"\r\nqualities ({pd.Qualities.Count}):");
+                foreach (var q in pd.Qualities)
+                    sb.AppendLine($"  {q.Label}");
+            }
+            if (pd.Subtitles.Count > 0)
+            {
+                sb.AppendLine($"\r\nsubtitles ({pd.Subtitles.Count}):");
+                foreach (var s in pd.Subtitles)
+                    sb.AppendLine($"  {s.Label}");
+            }
+            if (pd.SkipSegments.Count > 0)
+            {
+                sb.AppendLine($"\r\nskip segments ({pd.SkipSegments.Count}):");
+                foreach (var s in pd.SkipSegments)
+                    sb.AppendLine($"  [{s.Category}] {s.Start:0.#}s → {s.End:0.#}s");
+            }
+
+            using var dlgYt = new Form
+            {
+                Text = "Playback data", Font = Font,
+                StartPosition = FormStartPosition.CenterParent, Size = new Size(760, 560),
+            };
+            var txtYt = new TextBox
+            {
+                Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window,
+                Text = sb.ToString(), WordWrap = false,
+            };
+            dlgYt.Controls.Add(txtYt);
+            dlgYt.ShowDialog(this);
+            return;
+        }
         if (_currentChannel is { IsDirect: true } dc)
         {
             sb.AppendLine("COMMUNITY CHANNEL (world_ip_tv / iptv-org)");
@@ -873,15 +978,12 @@ public sealed partial class MainForm
         sb.AppendLine("\r\nCDN LIST (v14/getSlbInfo)");
         foreach (var cdn in _slb?.CdnList ?? new List<CdnEntry>())
         {
-            sb.AppendLine($"  {cdn.Tag} ({PlaybackResolver.CdnTypeName(cdn.CdnType)}) id={cdn.CdnId} weight={cdn.Weight}");
+            sb.AppendLine($"  {cdn.Tag} ({CdnTypeName(cdn.CdnType)}) id={cdn.CdnId} weight={cdn.Weight}");
             sb.AppendLine($"    main={cdn.MainAddr}  spare={cdn.SparedAddr}");
             sb.AppendLine($"    token={cdn.Token}  gslb={cdn.GslbParams}");
             foreach (var u in cdn.UrlList ?? new List<CdnUrl>())
                 sb.AppendLine($"    url[{u.Tag}] {u.Url}");
         }
-        sb.AppendLine("\r\nCANDIDATE URLS");
-        foreach (var c in _currentCandidates)
-            sb.AppendLine($"  [{c.Name}]\r\n    {c.Url}");
 
         using var dlg = new Form
         {

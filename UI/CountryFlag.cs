@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using X1XPortalClient.Portal;
+using X1XPortalClient.Abstractions;
 
 namespace X1XPortalClient.UI;
 

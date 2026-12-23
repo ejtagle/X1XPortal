@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.Plex</AssemblyName>
+    <RootNamespace>X1XPortalClient.Plex</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Plex provider plugin for X1X Portal Client: anonymous free VOD search/playback (plex.tv anonymous user + provider APIs) and featured live channels.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

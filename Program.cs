@@ -13,7 +13,11 @@ internal static class Program
         {
             if (e.ExceptionObject is Exception ex) ShowFatal(ex);
         };
-        Application.Run(new UI.LoginForm());
+        // Anonymous-first: the app boots straight into anonymous access — no
+        // login screen. Account credentials follow the same pattern as the
+        // content providers: Tools ▸ Providers / credentials… (stored per
+        // provider id, applied through IAuthConfigurable.ConfigureAsync).
+        Application.Run(new UI.BootstrapForm());
     }
 
     private static void ShowFatal(Exception ex) =>

@@ -1,12 +1,8 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
-
 namespace X1XPortalClient.Portal;
 
-/// <summary>Disk-backed JSON cache with per-entry TTL. Writes are atomic
-/// (temp file + move) so a crash mid-write never leaves a half file.
-/// Cache root is %APPDATA%\X1XPortalClient\cache\.</summary>
+/// <summary>Disk cache root (%APPDATA%\X1XPortalClient\cache\). The UI keeps
+/// its caches here (images, list snapshots) and clears/reports them; no
+/// component reads/writes individual entries through this class.</summary>
 public static class AssetCache
 {
     private static readonly object Gate = new();
@@ -17,40 +13,6 @@ public static class AssetCache
     static AssetCache()
     {
         try { Directory.CreateDirectory(Root); } catch { }
-    }
-
-    public static string KeyPath(string key)
-    {
-        var hash = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant();
-        return Path.Combine(Root, hash + ".json");
-    }
-
-    /// <summary>Reads the cache entry for <paramref name="key"/> if present and
-    /// within <paramref name="ttl"/>. Returns null otherwise.</summary>
-    public static T? TryGet<T>(string key, TimeSpan ttl) where T : class
-    {
-        try
-        {
-            var path = KeyPath(key);
-            if (!File.Exists(path)) return null;
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > ttl) return null;
-            var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<T>(json);
-        }
-        catch { return null; }
-    }
-
-    /// <summary>Writes <paramref name="value"/> for <paramref name="key"/>.</summary>
-    public static void Put<T>(string key, T value)
-    {
-        try
-        {
-            var path = KeyPath(key);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(value));
-            File.Move(tmp, path, overwrite: true);
-        }
-        catch { /* cache is best-effort */ }
     }
 
     /// <summary>Removes all cached entries (e.g. from a "Clear cache" menu item).</summary>

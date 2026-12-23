@@ -1,10 +1,11 @@
+using X1XPortalClient.Abstractions;
 using X1XPortalClient.Portal;
 
 namespace X1XPortalClient.UI;
 
 public sealed partial class MainForm : Form
 {
-    private readonly PortalClient _client;
+    private readonly IPortalBackend _client;
     private readonly Session _session;
     private readonly LoginData _login;
     private readonly AppSettings _settings;
@@ -15,6 +16,9 @@ public sealed partial class MainForm : Form
     private List<Channel> _channels = new();
     private List<Channel> _portalChannels = new();   // channels from the portal only
     private List<Channel> _communityChannels = new(); // world_ip_tv + iptv-org
+    // The currently filtered live-channel rows — the virtual list's data source
+    // (rows are realised on demand, never materialised).
+    private List<Channel> _liveFiltered = new();
     private bool _loadingCommunity;
     private List<HomeSection> _homeSections = new();
     private SlbInfoData? _slb;
@@ -37,11 +41,37 @@ public sealed partial class MainForm : Form
     private TextBox _txtVodFilter = null!;
     private ListView _lvAssets = null!;
     private List<AssetItem> _currentAssets = new();
+    /// <summary>One renderable row of the Movies &amp; Series list: a portal
+    /// asset or a provider suggestion. Built on demand (virtual list).</summary>
+    private sealed record VodRow(string IconKey, string Title, string Type, string Score, string Episodes, string Updated, object Tag, string Tooltip);
+    private List<VodRow> _vodRows = new();
+    private ImageList _vodIcons = null!;
+    /// <summary>Provider suggestion feeds (background-fetched, cached, merged
+    /// into the "Suggested — all sources" node).</summary>
+    private List<ProviderSearchHit> _vodSuggestions = new();
+    private bool _vodShowSuggestions;
 
     // ── search tab ──
     private TextBox _txtSearch = null!;
     private Button _btnSearch = null!;
+    private Button _btnProviderLogin = null!;
+    private ComboBox _cboSearchWhere = null!;
     private ListView _lvSearch = null!;
+    private ImageList _searchIcons = null!;
+
+    // ── guide tab (EPG) ──
+    private EpgService _epg = null!;
+    private readonly List<Channel> _guideChannels = new();
+    private System.Windows.Forms.Timer _epgRefreshTimer = null!;
+
+    // ── content providers (search tab) ──
+    private ProviderHost _providers = ProviderHost.Shared;
+    private ProviderContentDetails? _currentProviderDetails;
+    private ProviderSearchHit? _currentProviderHit;
+    private IPlayableContentProvider? _currentProvider;
+    private readonly List<ComboItem<ProviderQualityOption>> _providerQualities = new();
+    private readonly List<ComboItem<ProviderAudioOption>> _providerAudios = new();
+    private readonly List<ComboItem<ProviderSubtitleOption>> _providerSubs = new();
 
     // ── details panel ──
     private PictureBox _pic = null!;
@@ -59,7 +89,14 @@ public sealed partial class MainForm : Form
     private Channel? _currentChannel;
     private AssetItem? _currentAsset;
     private StartPlayVodData? _currentVod;
-    private List<Candidate> _currentCandidates = new();
+
+    /// <summary>One entry of the stream combo. Portal items always carry the
+    /// "resolved on Play" placeholder (the backend signs the CDN URL at play
+    /// time); community channels carry their direct URL for display.</summary>
+    internal sealed record Candidate(string Name, string Url, string Detail)
+    {
+        public override string ToString() => Name;
+    }
 
     private sealed class ColumnState
     {
@@ -68,7 +105,7 @@ public sealed partial class MainForm : Form
         public List<AssetItem> Items = new();
     }
 
-    public MainForm(PortalClient client, Session session, LoginData login, AppSettings settings)
+    public MainForm(IPortalBackend client, Session session, LoginData login, AppSettings settings)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _session = session;
@@ -77,12 +114,18 @@ public sealed partial class MainForm : Form
         InitializeLayout();
         ClearDetails();
 
-        Load += async (_, _) => await LoadAllAsync();
+        Load += async (_, _) =>
+        {
+            ApplyStoredProviderCredentials();   // must precede the first search/live loads
+            await LoadAllAsync();
+        };
         FormClosed += (_, _) =>
         {
             _detailCts?.Cancel();
             _liveFilterTimer?.Stop();
             _liveFilterTimer?.Dispose();
+            _epgRefreshTimer.Stop();
+            _epgRefreshTimer.Dispose();
             _heartbeatTimer.Stop();
             _heartbeatTimer.Dispose();
         };
@@ -102,9 +145,8 @@ public sealed partial class MainForm : Form
         // ── menu ──
         var menu = new MenuStrip();
         var mFile = new ToolStripMenuItem("&File");
-        var miSignOut = new ToolStripMenuItem("Sign &out", null, (_, _) => { DialogResult = DialogResult.Retry; Close(); });
         var miExit = new ToolStripMenuItem("E&xit", null, (_, _) => Close());
-        mFile.DropDownItems.AddRange(new ToolStripItem[] { miSignOut, new ToolStripSeparator(), miExit });
+        mFile.DropDownItems.Add(miExit);
 
         var mData = new ToolStripMenuItem("&Data");
         var miRefresh = new ToolStripMenuItem("&Refresh everything", null, async (_, _) => await LoadAllAsync(force: true)) { ShortcutKeys = Keys.F5 };
@@ -117,10 +159,10 @@ public sealed partial class MainForm : Form
         mData.DropDownItems.AddRange(new ToolStripItem[] { miRefresh, miCdn, miClearCache });
 
         var mTools = new ToolStripMenuItem("&Tools");
-        var miTemplates = new ToolStripMenuItem("Stream URL &templates…", null, (_, _) => EditTemplates());
 		var miPlayer = new ToolStripMenuItem("&Player…", null, (_, _) => EditPlayer());
-        mTools.DropDownItems.Add(miTemplates);
-		mTools.DropDownItems.Add(miPlayer);
+        var miProviders = new ToolStripMenuItem("&Providers / credentials…", null, async (_, _) => await ProviderLoginAsync());
+        var miNetwork = new ToolStripMenuItem("&Network / proxies…", null, (_, _) => EditNetwork());
+        mTools.DropDownItems.AddRange(new ToolStripItem[] { miProviders, miNetwork, new ToolStripSeparator(), miPlayer });
 
         menu.Items.AddRange(new ToolStripItem[] { mFile, mData, mTools });
         MainMenuStrip = menu;
@@ -137,6 +179,7 @@ public sealed partial class MainForm : Form
 
         // ── tabs ──
         _tabs = new TabControl { Dock = DockStyle.Fill };
+        InitializeGuideTab();
 
         // Live TV tab — TreeView (left) + ListView (right)
         var livePage = new TabPage("Live TV");
@@ -164,6 +207,11 @@ public sealed partial class MainForm : Form
         _lvChannels = MakeListView(("No.", 45), ("Channel", 320), ("Quality", 70), ("Format", 70), ("Tags", 180));
         _lvChannels.SmallImageList = _liveIcons;
         _lvChannels.Dock = DockStyle.Fill;
+        // Virtual mode: with 20k+ merged community channels the list must not
+        // materialise ListViewItem objects — rows are built on demand for the
+        // visible window only (see OnRetrieveChannelRow).
+        _lvChannels.VirtualMode = true;
+        _lvChannels.RetrieveVirtualItem += (_, e) => e.Item = OnRetrieveChannelRow(e.ItemIndex);
 
         liveRightPanel.Controls.Add(_lvChannels);
         liveRightPanel.Controls.Add(liveTop);
@@ -203,6 +251,14 @@ public sealed partial class MainForm : Form
         vodTop.Controls.AddRange(new Control[] { lblVodFilter, _txtVodFilter, _lblVodCount });
         _lvAssets = MakeListView(("Title", 320), ("Type", 90), ("Score", 55), ("Episodes", 70), ("Updated", 80));
         _lvAssets.Dock = DockStyle.Fill;
+        // source icons on the title cell (film = portal, plugin glyph = provider)
+        _vodIcons = new ImageList { ImageSize = new Size(16, 16), ColorDepth = ColorDepth.Depth32Bit };
+        _vodIcons.Images.Add("film", SourceIcons.FilmIcon);
+        _lvAssets.SmallImageList = _vodIcons;
+        // virtual mode: the merged portal + provider catalogue can grow large;
+        // rows are realised on demand from _vodRows (see OnRetrieveVodRow)
+        _lvAssets.VirtualMode = true;
+        _lvAssets.RetrieveVirtualItem += (_, e) => e.Item = OnRetrieveVodRow(e.ItemIndex);
         assetsPanel.Controls.Add(_lvAssets);
         assetsPanel.Controls.Add(vodTop);
         vodSplit.Panel1.Controls.Add(treePanel);
@@ -215,15 +271,37 @@ public sealed partial class MainForm : Form
         var searchTop = new Panel { Dock = DockStyle.Top, Height = 34 };
         _txtSearch = new TextBox { Location = new Point(10, 5), Width = 340 };
         _btnSearch = new Button { Text = "Search", Location = new Point(356, 4), Width = 80 };
+        // where to search: portal catalogue, a content provider plugin, or both
+        // (unified result list). The dropdown is built from the discovered plugins.
+        _cboSearchWhere = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Location = new Point(444, 4),
+            Width = 130,
+        };
+        RebuildSearchSourceCombo();
+        _cboSearchWhere.SelectedIndexChanged += (_, _) =>
+        {
+            _settings.SearchSource = _cboSearchWhere.SelectedItem?.ToString() ?? "Portal";
+            _settings.Save();
+        };
         _lblSearchHint = new Label
         {
-            Location = new Point(450, 8),
+            Location = new Point(616, 8),
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
-            Text = "Searches the VOD catalogue (v3/searchByName).",
+            Text = "providers: plugins\\",
         };
-        searchTop.Controls.AddRange(new Control[] { _txtSearch, _btnSearch, _lblSearchHint });
-        _lvSearch = MakeListView(("Title", 320), ("Type", 90), ("Score", 55), ("Episodes", 70), ("Updated", 80));
+        // credentials: every IAuthConfigurable component (the portal backend +
+        // the provider plugins that accept accounts) shows up in the dialog.
+        _btnProviderLogin = new Button { Text = "🔑", Location = new Point(580, 4), Width = 32, Height = 26 };
+        _btnProviderLogin.Click += async (_, _) => await ProviderLoginAsync();
+        searchTop.Controls.AddRange(new Control[] { _txtSearch, _btnSearch, _cboSearchWhere, _lblSearchHint, _btnProviderLogin });
+        _searchIcons = new ImageList { ImageSize = new Size(16, 16), ColorDepth = ColorDepth.Depth32Bit };
+        _searchIcons.Images.Add("yt", SourceIcons.YoutubeIcon);
+        _searchIcons.Images.Add("film", SourceIcons.FilmIcon);
+        _lvSearch = MakeListView(("Src", 34), ("Title", 320), ("Type", 90), ("Score", 55), ("Episodes", 70), ("Updated", 80));
+        _lvSearch.SmallImageList = _searchIcons;
         _lvSearch.Dock = DockStyle.Fill;
         searchPage.Controls.Add(_lvSearch);
         searchPage.Controls.Add(searchTop);
@@ -360,9 +438,13 @@ public sealed partial class MainForm : Form
         Controls.Add(menu);
 
         // ── events ──
-        _lvChannels.SelectedIndexChanged += (_, _) => OnChannelSelected();
-        _lvAssets.SelectedIndexChanged += (_, _) => OnAssetSelected(_currentAssets);
-        _lvSearch.SelectedIndexChanged += (_, _) => OnAssetSelected(SearchResultsOf());
+        // virtual mode: SelectedItems is not accessible — read the selected
+        // index from the control (single-selection; -1 when nothing selected)
+        _lvChannels.SelectedIndexChanged += (_, _) => OnChannelSelected(_lvChannels.SelectedIndices.Count > 0 ? _lvChannels.SelectedIndices[0] : -1);
+        // virtual mode: selection routes through the row index (SelectedItems
+        // throws in virtual mode)
+        _lvAssets.SelectedIndexChanged += (_, _) => OnAssetSelected(_lvAssets.SelectedIndices.Count > 0 ? _lvAssets.SelectedIndices[0] : -1);
+        _lvSearch.SelectedIndexChanged += (_, _) => OnSearchSelected();
         _lvChannels.DoubleClick += (_, _) => _btnPlay.PerformClick();
         _lvAssets.DoubleClick += (_, _) => _btnPlay.PerformClick();
         _lvSearch.DoubleClick += (_, _) => _btnPlay.PerformClick();
@@ -415,6 +497,8 @@ public sealed partial class MainForm : Form
 
     private string AccountText()
     {
+        if (_client.Profile.Anonymous)
+            return "anonymous access  ·  portal session";
         var expires = !string.IsNullOrWhiteSpace(_login.RemainingDays) ? $"{_login.RemainingDays} days left" : "expiry n/a";
         var pay = _login.HasPay is "1" ? "paid" : _login.HasPay is "0" ? "free" : "";
         return $"{_login.UserId}  ·  portal {_login.PortalCode}  ·  {expires}{(pay.Length > 0 ? "  ·  " + pay : "")}";
@@ -435,7 +519,6 @@ public sealed partial class MainForm : Form
         _currentChannel = null;
         _currentAsset = null;
         _currentVod = null;
-        _currentCandidates.Clear();
         try
         {
             SetStatus("Loading channel list (v6/getLiveData) …");
@@ -453,11 +536,19 @@ public sealed partial class MainForm : Form
             BuildTree();
 
             // Portal channels show immediately; the community lists load in
-            // the background (cached after the first run) and refresh the
-            // tree when they arrive.
+            // the background (persisted to the UI disk cache and restored at
+            // startup) and refresh the tree when they arrive.
+            RestoreCommunityFromCache();
             MergeChannelLists();
             BuildLiveCategoryTree();
+            RebuildGuideTree();
             _ = LoadCommunityInBackgroundAsync();
+            // provider suggestion feeds: restore the cache first (instant
+            // content), then refresh in the background
+            RestoreSuggestionsFromCache();
+            _ = LoadSuggestionsInBackgroundAsync();
+            _ = RefreshGuideAsync(silent: true);
+            _epgRefreshTimer.Start();
 
             await LoadCdnAsync();
 
@@ -475,36 +566,75 @@ public sealed partial class MainForm : Form
         }
     }
 
-    /// <summary>Fetches (or reuses the cached) community channel catalogue,
-    /// then re-merges the channel list and rebuilds the category tree.
-    /// Never throws — a GitHub outage just leaves the portal channels as-is.</summary>
+    /// <summary>Fetches the channel catalogues of every live-channel-list
+    /// provider plugin (community IPTV lists). All lists are fetched in
+    /// parallel, persisted to the UI disk cache (live.{id}.json) and
+    /// re-merged into the channel list; the category tree is rebuilt when they
+    /// arrive. Never throws — a provider outage just leaves the portal channels
+    /// as-is.</summary>
     private async Task LoadCommunityInBackgroundAsync()
     {
         if (_loadingCommunity) return;
         _loadingCommunity = true;
         try
         {
-            SetStatus("Loading community IPTV lists (world_ip_tv + iptv-org) …");
-            var info = await CommunityIptv.LoadAsync();
-            if (IsDisposed || Disposing) return;
-            if (info.Channels is { Count: > 0 })
+            var liveProviders = _providers.LiveProviders;
+            if (liveProviders.Count == 0) return;
+
+            SetStatus($"Loading community channel lists ({liveProviders.Count} provider(s)) …");
+            // fetch every provider's list in parallel — a slow list never delays
+            // the others
+            var results = await Task.WhenAll(liveProviders.Select(async provider =>
             {
-                _communityChannels = info.Channels;
-                var cacheNote = "";
-                if (info.Errors is { Count: > 0 })
-                    cacheNote = $"  ({info.Errors.Count} source warning(s))";
+                try
+                {
+                    var channels = await provider.GetChannelsAsync(CancellationToken.None);
+                    return (Provider: provider, Channels: (IReadOnlyList<ProviderLiveChannel>?)channels, Error: (Exception?)null);
+                }
+                catch (Exception ex)
+                {
+                    return (Provider: provider, Channels: (IReadOnlyList<ProviderLiveChannel>?)null, Error: ex);
+                }
+            }));
+
+            if (IsDisposed || Disposing) return;
+            var merged = new List<Channel>();
+            var notes = new List<string>();
+            foreach (var (provider, channels, error) in results)
+            {
+                if (channels is { Count: > 0 })
+                {
+                    ListCache.Save("live." + provider.Id, channels);   // UI disk cache
+                    merged.AddRange(channels.Select(ToChannel));
+                    notes.Add($"{provider.Id}: {channels.Count:N0}");
+                }
+                else if (error is not null)
+                {
+                    notes.Add($"{provider.Id}: failed ({error.Message})");
+                }
+                else
+                {
+                    notes.Add($"{provider.Id}: empty");
+                }
+            }
+
+            if (IsDisposed || Disposing) return;
+            if (merged.Count > 0)
+            {
+                _communityChannels = merged;
                 MergeChannelLists();
                 BuildLiveCategoryTree();
-                SetStatus($"Community lists loaded: {info.FromWorldIpTv:N0} from world_ip_tv + {info.FromIptvOrg:N0} from iptv-org = {info.Channels.Count:N0} channels{cacheNote}");
+                RebuildGuideTree();
+                SetStatus($"Community lists loaded: {string.Join(" · ", notes)} = {merged.Count:N0} channels");
             }
             else
             {
-                SetStatus("Community IPTV lists unavailable (offline and no cache) — portal channels only.");
+                SetStatus("Community channel lists unavailable — portal channels only.");
             }
         }
         catch (Exception ex)
         {
-            SetStatus("Community IPTV lists failed: " + ex.Message);
+            SetStatus("Community channel lists failed: " + ex.Message);
         }
         finally
         {
@@ -512,9 +642,91 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /// <summary>Restores the community channel lists persisted by the previous
+    /// run (live.{id}.json in the UI cache) so the tree is populated instantly
+    /// at startup; the background refresh replaces them when fresh data
+    /// arrives. Returns silently when there is no cache.</summary>
+    private void RestoreCommunityFromCache()
+    {
+        var restored = new List<Channel>();
+        foreach (var provider in _providers.LiveProviders)
+        {
+            var cached = ListCache.Load<List<ProviderLiveChannel>>("live." + provider.Id);
+            if (cached is { Count: > 0 })
+                restored.AddRange(cached.Select(ToChannel));
+        }
+        if (restored.Count > 0)
+            _communityChannels = restored;
+    }
+
+    /// <summary>Fetches the default "suggested" feed of every provider that
+    /// exposes one (IRecommendedContentProvider) in parallel, persists the
+    /// merged feed to the UI disk cache (suggestions.json) and refreshes the
+    /// all-sources node when it is selected. Never throws — a provider outage
+    /// just leaves the cached/empty feed as-is.</summary>
+    private async Task LoadSuggestionsInBackgroundAsync()
+    {
+        var feedProviders = _providers.Providers.OfType<IRecommendedContentProvider>().ToList();
+        if (feedProviders.Count == 0) return;
+        try
+        {
+            var results = await Task.WhenAll(feedProviders.Select(async p =>
+            {
+                try { return await p.GetRecommendedAsync(CancellationToken.None); }
+                catch { return Array.Empty<ProviderSearchHit>(); }
+            }));
+            if (IsDisposed || Disposing) return;
+            // merge + dedupe: same provider+item from several regions keeps the
+            // direct instance (id without ":cc"); regional-only items survive
+            var seen = new HashSet<(string ProviderId, string ItemId)>();
+            var merged = new List<ProviderSearchHit>();
+            foreach (var r in results)
+                foreach (var h in r)
+                    if (seen.Add((h.ProviderId, h.ItemId)))
+                        merged.Add(h);
+            _vodSuggestions = merged;
+            ListCache.Save("suggestions", merged);
+            if (_vodShowSuggestions) ApplyAssetFilter();
+            SetStatus($"Suggestion feeds loaded: {merged.Count} item(s) from {feedProviders.Count} provider(s).");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Suggestion feeds failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Restores the suggestion feed persisted by the previous run so
+    /// the all-sources node has content instantly at startup; the background
+    /// fetch refreshes it when fresh data arrives.</summary>
+    private void RestoreSuggestionsFromCache()
+    {
+        var cached = ListCache.Load<List<ProviderSearchHit>>("suggestions");
+        if (cached is { Count: > 0 }) _vodSuggestions = cached;
+    }
+
+    /// <summary>Converts a provider-supplied live channel into the portal's
+    /// Channel shape so it browses, filters and plays exactly like a portal
+    /// channel (direct-URL path; local proxy when custom headers exist).</summary>
+    private static Channel ToChannel(ProviderLiveChannel c) => new()
+    {
+        ChannelCode = c.ChannelCode,
+        Name = c.Name,
+        Category = c.Category,
+        Quality = c.Quality,
+        Tags = c.Tags,
+        ShowIconUrl = c.IconUrl,
+        DirectUrl = c.DirectUrl,
+        DirectHeaders = c.Headers is { Count: > 0 } ? new Dictionary<string, string>(c.Headers) : null,
+        Source = c.Source,
+        SupportVideoType = c.Format,
+    };
+
     /// <summary>Union of portal + community channels, de-duplicated. Portal
     /// entries win: a station offered by both keeps the portal's playable
-    /// variant, and community duplicates (same name + same category) drop.</summary>
+    /// variant, and community duplicates (same name + same category) drop.
+    /// Regional instances of the same provider are ordered direct-first, so a
+    /// channel found both direct and through a proxy keeps the direct entry
+    /// (the ":cc"-suffixed source loses the name+category tie).</summary>
     private void MergeChannelLists()
     {
         var merged = new List<Channel>(_portalChannels.Count + _communityChannels.Count);
@@ -530,7 +742,13 @@ public sealed partial class MainForm : Form
                 seenKeys.Add(c.Name.Trim().ToUpperInvariant() + "|" + (c.Category ?? "").Trim().ToUpperInvariant());
         }
 
-        foreach (var c in _communityChannels)
+        // direct (no-proxy) instances before regional ones: a station offered
+        // both ways keeps the direct entry
+        var ordered = _communityChannels
+            .OrderBy(c => c.Source is { } s && s.Contains(':') ? 1 : 0)
+            .ToList();
+
+        foreach (var c in ordered)
         {
             if (string.IsNullOrEmpty(c.ChannelCode)) continue;
             if (!seenUrls.Add(c.ChannelCode + "|" + (c.DirectUrl ?? ""))) continue;
@@ -562,6 +780,9 @@ public sealed partial class MainForm : Form
     {
         _treeColumns.BeginUpdate();
         _treeColumns.Nodes.Clear();
+        // all-sources suggestions first: provider feeds merged in the
+        // background (cached), portal home sections below as before
+        _treeColumns.Nodes.Add(new TreeNode("Suggested — all sources") { Tag = "__SUGGESTED__" });
         foreach (var section in _homeSections)
         {
             var node = new TreeNode(section.Name ?? section.Code ?? "section") { Tag = section };
@@ -737,45 +958,119 @@ public sealed partial class MainForm : Form
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        _lvChannels.BeginUpdate();
-        _lvChannels.Items.Clear();
-        var row = 1;
-        foreach (var c in ordered)
-        {
-            var iconUrl = !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl;
-            var iconKey = EnsureChannelIcon(iconUrl);
-
-            var item = new ListViewItem(row.ToString()) { Tag = c };
-            if (!string.IsNullOrEmpty(iconKey))
-                item.ImageKey = iconKey;
-            item.SubItems.Add(c.Name ?? "");
-            item.SubItems.Add(c.Quality ?? "");
-            item.SubItems.Add(c.SupportVideoType ?? "");
-            item.SubItems.Add(c.Tags ?? "");
-            item.ToolTipText = c.ChannelNumber > 0 ? $"#{c.ChannelNumber}  {c.Name}" : c.Name;
-            _lvChannels.Items.Add(item);
-            row++;
-        }
-        _lvChannels.EndUpdate();
+        // Virtual list: only the visible window is ever realised. The filter
+        // itself is a lazy re-scan of the in-memory channel list — O(n) over
+        // plain records, no control churn.
+        _liveFiltered = ordered;
+        _lvChannels.VirtualListSize = ordered.Count;
+        _lvChannels.Invalidate();
         _lblLiveCount.Text = $"{ordered.Count} / {_channels.Count}";
+        PrefetchChannelIcons(ordered);
+    }
+
+    /// <summary>Builds one virtual row on demand (visible window only). The
+    /// icon download is scheduled here too — on demand, background, cached by
+    /// ImageLoader (memory LRU + 30-day disk cache).</summary>
+    private ListViewItem OnRetrieveChannelRow(int index)
+    {
+        var c = _liveFiltered[index];
+        var iconUrl = !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl;
+        var iconKey = EnsureChannelIcon(iconUrl);
+
+        var item = new ListViewItem((index + 1).ToString()) { Tag = c };
+        if (!string.IsNullOrEmpty(iconKey))
+            item.ImageKey = iconKey;
+        // regional channels carry a ":cc" source — show them as "PlutoTV US"
+        var displayName = c.Name ?? "";
+        if (c.Source is { } src && src.Contains(':'))
+            displayName += " " + src[(src.IndexOf(':') + 1)..].ToUpperInvariant();
+        item.SubItems.Add(displayName);
+        item.SubItems.Add(c.Quality ?? "");
+        item.SubItems.Add(c.SupportVideoType ?? "");
+        item.SubItems.Add(c.Tags ?? "");
+        item.ToolTipText = c.ChannelNumber > 0 ? $"#{c.ChannelNumber}  {c.Name}" : c.Name;
+        return item;
+    }
+
+    /// <summary>Warms the image cache for the first rows of a freshly filtered
+    /// list in the background (bounded concurrency), so scrolling down hits the
+    /// memory/disk cache instead of the network. Everything outside this warm
+    /// window still loads on demand when its row becomes visible.</summary>
+    private void PrefetchChannelIcons(List<Channel> ordered)
+    {
+        var urls = ordered
+            .Take(150)
+            .Select(c => !string.IsNullOrWhiteSpace(c.ShowIconUrl) ? c.ShowIconUrl : c.PosterUrl)
+            .Where(u => !string.IsNullOrWhiteSpace(u))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (urls.Count == 0) return;
+        _ = Task.Run(async () =>
+        {
+            using var gate = new SemaphoreSlim(6);
+            await Task.WhenAll(urls.Select(async u =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try { await ImageLoader.LoadAsync(u).ConfigureAwait(false); }
+                catch { /* a missing logo never blocks the list */ }
+                finally { gate.Release(); }
+            })).ConfigureAwait(false);
+        });
     }
 
     private void ApplyAssetFilter()
     {
         var q = _txtVodFilter.Text.Trim();
+        var rows = new List<VodRow>();
+
+        // provider suggestions first (when the all-sources node is selected)
+        if (_vodShowSuggestions)
+            foreach (var hit in _vodSuggestions)
+            {
+                if (q.Length > 0 && hit.Title.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var iconKey = ProviderIconKey(hit.ProviderId);
+                if (!_vodIcons.Images.ContainsKey(iconKey))
+                    _vodIcons.Images.Add(iconKey, SourceIcons.ForProvider(BaseProviderId(hit.ProviderId)));
+                rows.Add(new VodRow(iconKey, hit.Title, hit.ProviderId, "", "", "", hit,
+                    hit.Subtitle is { Length: > 0 } ? $"{hit.Title} — {hit.Subtitle}" : hit.Title));
+            }
+
         IEnumerable<AssetItem> src = _currentAssets;
         if (q.Length > 0) src = src.Where(a => Contains(a.Name, q) || Contains(a.Alias, q) || Contains(a.Tags, q));
-        var list = src.ToList();
-        _lvAssets.BeginUpdate();
-        _lvAssets.Items.Clear();
-        foreach (var a in list) _lvAssets.Items.Add(AssetItemToListItem(a));
-        _lvAssets.EndUpdate();
-        _lblVodCount.Text = $"{list.Count} / {_currentAssets.Count}";
+        foreach (var a in src)
+            rows.Add(new VodRow("film", a.Name ?? "", TypeLabel(a),
+                a.Score > 0 ? a.Score.ToString("0.#") : "",
+                a.VolumnCount > 0 ? a.VolumnCount.ToString() : "",
+                a.UpdateCount > 0 ? "+" + a.UpdateCount : "", a, a.Name ?? ""));
+
+        _vodRows = rows;
+        _lvAssets.VirtualListSize = rows.Count;
+        _lvAssets.Invalidate();
+        _lblVodCount.Text = $"{rows.Count}";
     }
 
-    private static ListViewItem AssetItemToListItem(AssetItem a)
+    /// <summary>Realise one virtual row on demand. The icon key is added to
+    /// the image list lazily (portal film glyph / provider plugin glyph).</summary>
+    private ListViewItem OnRetrieveVodRow(int index)
     {
-        var item = new ListViewItem(a.Name ?? "") { Tag = a };
+        var r = _vodRows[index];
+        var item = new ListViewItem(r.Title) { Tag = r.Tag, ImageKey = r.IconKey };
+        item.SubItems.Add(r.Type);
+        item.SubItems.Add(r.Score);
+        item.SubItems.Add(r.Episodes);
+        item.SubItems.Add(r.Updated);
+        item.ToolTipText = r.Tooltip;
+        return item;
+    }
+
+    /// <summary>Source icon for a search hit — the same glyph shown on the
+    /// Movies &amp; Series title cells (film for portal items, per-provider
+    /// glyph for plugin items). The icon rides in column 0 (Src); the title is
+    /// column 1.</summary>
+    private static ListViewItem AssetSearchItemToListItem(AssetItem a)
+    {
+        var item = new ListViewItem("") { Tag = a, ImageKey = "film" };
+        item.SubItems.Add(a.Name ?? "");
         item.SubItems.Add(TypeLabel(a));
         item.SubItems.Add(a.Score > 0 ? a.Score.ToString("0.#") : "");
         item.SubItems.Add(a.VolumnCount > 0 ? a.VolumnCount.ToString() : "");
@@ -795,12 +1090,20 @@ public sealed partial class MainForm : Form
     private static bool Contains(string? text, string q) =>
         text?.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
 
-    private List<AssetItem> SearchResultsOf()
+    /// <summary>Unified search selection: portal items carry an AssetItem tag,
+    /// YouTube items carry a YouTubeSearchResult tag.</summary>
+    private void OnSearchSelected()
     {
-        var list = new List<AssetItem>();
-        foreach (ListViewItem item in _lvSearch.Items)
-            if (item.Tag is AssetItem a) list.Add(a);
-        return list;
+        if (_lvSearch.SelectedItems.Count == 0) return;
+        switch (_lvSearch.SelectedItems[0].Tag)
+        {
+            case ProviderSearchHit hit:
+                _ = SelectProviderAsync(hit);
+                break;
+            case AssetItem a:
+                _ = SelectAssetAsync(a);
+                break;
+        }
     }
 
     /* ════════════════════════════ heartbeat ════════════════════════════ */
@@ -824,50 +1127,31 @@ public sealed partial class MainForm : Form
 
     /* ════════════════════════════ settings dialog ════════════════════════════ */
 
-    private void EditTemplates()
+    /// <summary>Network / proxies dialog: home country + SOCKS5 proxy list.
+    /// Saving rebuilds the provider host (regional instances per proxy country)
+    /// and refreshes everything that depends on it.</summary>
+    private void EditNetwork()
     {
-        using var dlg = new Form
-        {
-            Text = "Stream URL templates",
-            Font = Font,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterParent,
-            ClientSize = new Size(620, 260),
-        };
-        var lblHelp = new Label
-        {
-            Text = "Placeholders: {main_addr} {spared_addr} {playCode} {license} {token} {gslb_params} {cdn_id} {tag} {ext}",
-            Location = new Point(12, 12),
-            AutoSize = true,
-        };
-        var lblLive = new Label { Text = "Live channels:", Location = new Point(12, 40), AutoSize = true };
-        var txtLive = new TextBox { Location = new Point(12, 60), Width = 590, Text = _settings.LiveUrlTemplate };
-        var lblVod = new Label { Text = "Movies / series:", Location = new Point(12, 92), AutoSize = true };
-        var txtVod = new TextBox { Location = new Point(12, 112), Width = 590, Text = _settings.VodUrlTemplate };
-        var lblNote = new Label
-        {
-            Text = "The original app assembles the final URL inside its native P2P-CDN SDK; these templates define how this client builds candidate URLs for VLC. Tune them once against your provider (see README / API reference).",
-            Location = new Point(12, 144),
-            Size = new Size(590, 44),
-            ForeColor = SystemColors.GrayText,
-        };
-        var btnOk = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(430, 200), Width = 90 };
-        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(526, 200), Width = 76 };
-        dlg.Controls.AddRange(new Control[] { lblHelp, lblLive, txtLive, lblVod, txtVod, lblNote, btnOk, btnCancel });
-        dlg.AcceptButton = btnOk;
-        dlg.CancelButton = btnCancel;
-
-        if (dlg.ShowDialog(this) == DialogResult.OK)
-        {
-            _settings.LiveUrlTemplate = txtLive.Text.Trim();
-            _settings.VodUrlTemplate = txtVod.Text.Trim();
-            _settings.Save();
-            SetStatus("URL templates saved.");
-        }
+        using var dlg = new ProxySettingsDialog(_settings);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        RebuildProviders();
+        _ = LoadCommunityInBackgroundAsync();
+        _ = LoadSuggestionsInBackgroundAsync();
+        RebuildSearchSourceCombo();
+        RebuildGuideTree();
+        SetStatus($"Network settings saved ({_settings.Proxies.Count} proxy/proxies, home {_settings.HomeCountry}).");
     }
-	
+
+    /// <summary>Re-discover plugins with the current proxy list (regional
+    /// instances carry a ":cc" id suffix) and re-apply stored credentials.</summary>
+    private void RebuildProviders()
+    {
+        _ = ProviderHost.Shared;   // keep the shared host warm for the first load
+        _providers = ProviderHost.Discover(
+            Path.Combine(AppContext.BaseDirectory, "plugins"), _settings.Proxies);
+        ApplyStoredProviderCredentials();
+    }
+
 	private void EditPlayer()
 	{
 		using var dlg = new Form

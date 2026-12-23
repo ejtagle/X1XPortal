@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.CommunityIptv</AssemblyName>
+    <RootNamespace>X1XPortalClient.CommunityIptv</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Community IPTV lists provider plugin for X1X Portal Client: world_ip_tv + iptv-org direct-URL live channels, merged into the live list in the background.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

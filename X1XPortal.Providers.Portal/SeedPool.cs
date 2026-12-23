@@ -3,16 +3,6 @@ using System.Text.Json.Serialization;
 
 namespace X1XPortalClient.Portal;
 
-public sealed class SeedEntry
-{
-    [JsonPropertyName("userId")]    public string UserId    { get; set; } = "";
-    [JsonPropertyName("userToken")] public string UserToken { get; set; } = "";
-    [JsonPropertyName("sn")]        public string Sn        { get; set; } = "";
-    [JsonPropertyName("customer")]  public string Customer  { get; set; } = "";
-    [JsonPropertyName("jwtToken")]  public string JwtToken  { get; set; } = "";
-    [JsonPropertyName("exp")]       public long   Exp       { get; set; }  // unix seconds, 0 = no expiry
-}
-
 /// <summary>Port of magis.js seedPool + deadSeeds. Persisted to JSON under
 /// %APPDATA%\X1XPortalClient\. Used as the last-resort fallback for anonymous
 /// session acquisition when both device activation and shared login fail.</summary>
