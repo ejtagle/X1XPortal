@@ -20,6 +20,15 @@
     <EmbeddedResource Include="Gfx/flags/*.png" />
   </ItemGroup>
 
+  <!-- Vendored pure-managed WireGuard client (TqkLibrary.VpnClient): WireGuard
+       Noise_IKpsk2 + userspace TCP/IP stack + stream sockets. Used by the
+       in-app WireGuard tunnel that backs the per-playback SOCKS5 proxy. -->
+  <ItemGroup>
+    <ProjectReference Include="ThirdParty\TqkLibrary.VpnClient\TqkLibrary.VpnClient.Drivers.WireGuard\TqkLibrary.VpnClient.Drivers.WireGuard.csproj" />
+    <ProjectReference Include="ThirdParty\TqkLibrary.VpnClient\TqkLibrary.VpnClient.IpStack\TqkLibrary.VpnClient.IpStack.csproj" />
+    <ProjectReference Include="ThirdParty\TqkLibrary.VpnClient\TqkLibrary.VpnClient.Sockets\TqkLibrary.VpnClient.Sockets.csproj" />
+  </ItemGroup>
+
   <!-- n-sig solver: native QuickJS engine (nsig.dll) used by the YouTube
        provider plugin to evaluate YouTube's player JS and locate the
        n-parameter transform. Copied beside the exe so the DllImport("nsig")
@@ -47,6 +56,10 @@
       <Private>false</Private>
     </ProjectReference>
     <ProjectReference Include="X1XPortal.Providers.CommunityIptv\X1XPortal.Providers.CommunityIptv.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.Socks5\X1XPortal.Providers.Socks5.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <Private>false</Private>
     </ProjectReference>
@@ -81,6 +94,7 @@
     <Compile Remove="X1XPortal.Abstractions\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.YouTube\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.CommunityIptv\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.Socks5\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.PlutoTV\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.Plex\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.CineAr\**\*.cs" />
@@ -91,6 +105,7 @@
     <None Remove="X1XPortal.Abstractions\**" />
     <None Remove="X1XPortal.Providers.YouTube\**" />
     <None Remove="X1XPortal.Providers.CommunityIptv\**" />
+    <None Remove="X1XPortal.Providers.Socks5\**" />
     <None Remove="X1XPortal.Providers.PlutoTV\**" />
     <None Remove="X1XPortal.Providers.Plex\**" />
     <None Remove="X1XPortal.Providers.CineAr\**" />
@@ -101,6 +116,7 @@
     <EmbeddedResource Remove="X1XPortal.Abstractions\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.YouTube\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.CommunityIptv\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.Socks5\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.PlutoTV\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.Plex\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.CineAr\**\*" />
@@ -108,6 +124,9 @@
     <EmbeddedResource Remove="X1XPortal.Providers.MercadoPlay\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.Flow\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.Portal\**\*" />
+    <Compile Remove="ThirdParty\**\*.cs" />
+    <None Remove="ThirdParty\**" />
+    <EmbeddedResource Remove="ThirdParty\**\*" />
   </ItemGroup>
 
   <!-- Copy provider plugin assemblies into plugins\ beside the exe -->  <Target Name="CopyProviderPlugins" AfterTargets="Build">
@@ -118,6 +137,10 @@
     <Copy SourceFiles="X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll"
           DestinationFolder="$(OutDir)plugins"
           Condition="Exists('X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="X1XPortal.Providers.Socks5\bin\$(Configuration)\net8.0\X1XPortal.Providers.Socks5.dll"
+          DestinationFolder="$(OutDir)plugins"
+          Condition="Exists('X1XPortal.Providers.Socks5\bin\$(Configuration)\net8.0\X1XPortal.Providers.Socks5.dll')"
           SkipUnchangedFiles="true" />
     <Copy SourceFiles="X1XPortal.Providers.PlutoTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.PlutoTV.dll"
           DestinationFolder="$(OutDir)plugins"

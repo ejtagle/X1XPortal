@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
+using X1XPortalClient.Abstractions;
 using X1XPortalClient.Net;
 
 namespace X1XPortalClient.Relay;
@@ -27,6 +28,8 @@ public sealed class MediaProxy : IAsyncDisposable
         public bool RetriedProtocol { get; set; }
         public bool DnsRetry { get; set; }
         public HlsManifest? HlsState { get; init; }
+        /// <summary>Optional SOCKS5 egress for this stream (null = direct).</summary>
+        public ProxyConfig? Proxy { get; set; }
     }
 
     private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "x1x-proxy.log");
@@ -55,6 +58,7 @@ public sealed class MediaProxy : IAsyncDisposable
     /// player reconnects instead of hanging forever on a dead live stream.</summary>
     private static readonly TimeSpan BodyIdleTimeout = TimeSpan.FromSeconds(20);
     private readonly HttpClient _http;
+    private readonly ConcurrentDictionary<string, HttpClient> _proxyClients = new();
     private Task? _loop;
     private volatile string? _activeToken;
 
@@ -108,7 +112,7 @@ public sealed class MediaProxy : IAsyncDisposable
 
     public string Add(string url, Dictionary<string, string>? headers, int duration, string resolvedIp,
                       List<(string, Dictionary<string, string>?)>? backupUrls = null,
-                      bool isLive = false, bool is247 = false)
+                      bool isLive = false, bool is247 = false, ProxyConfig? proxy = null)
     {
         var token = Convert.ToHexString(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
@@ -121,6 +125,7 @@ public sealed class MediaProxy : IAsyncDisposable
             IsLive = isLive,
             Is247 = is247,
             HlsState = new HlsManifest(),
+            Proxy = proxy,
         };
         _tokens[token] = state;
         _tokenOrder.Enqueue(token);
@@ -199,6 +204,7 @@ public sealed class MediaProxy : IAsyncDisposable
                     IsLive = parent.IsLive,
                     Is247 = parent.Is247,
                     HlsState = parent.HlsState,
+                    Proxy = parent.Proxy,
                 };
                 await ForwardAsync(ctx, childState, hlsMatch.Groups[1].Value, ct).ConfigureAwait(false);
                 return;
@@ -216,19 +222,40 @@ public sealed class MediaProxy : IAsyncDisposable
 
     private async Task ForwardAsync(HttpListenerContext ctx, StreamState state, string token, CancellationToken ct)
     {
+        // upstream client for this stream: a dedicated proxied client when the
+        // stream has a SOCKS5 egress (geo-restricted community channels), else
+        // the shared direct DoH client.
+        HttpClient ClientFor(StreamState st)
+        {
+            if (st.Proxy is not { } proxy) return _http;
+            var key = $"{proxy.Host}:{proxy.Port}:{proxy.UserName}";
+            return _proxyClients.GetOrAdd(key, _ =>
+            {
+                var client = ProxySupport.CreateSocketClient(proxy, h =>
+                {
+                    h.AutomaticDecompression = DecompressionMethods.All;
+                    h.PooledConnectionIdleTimeout = TimeSpan.FromSeconds(10);
+                    h.ConnectTimeout = TimeSpan.FromSeconds(10);
+                    h.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+                }, TimeSpan.FromMinutes(5));
+                client.Timeout = TimeSpan.FromSeconds(20);
+                return client;
+            });
+        }
+
         var headersStarted = false;
         try
         {
             if (_activeToken != token) _activeToken = token;
 
-            if (string.IsNullOrEmpty(state.ResolvedIp) && !DohResolver.IsIpv4(new Uri(state.Url).Host))
+            if (state.Proxy is null && string.IsNullOrEmpty(state.ResolvedIp) && !DohResolver.IsIpv4(new Uri(state.Url).Host))
             {
                 var res = await DohResolver.ResolveAsync(new Uri(state.Url).Host, preferDoh: true, ct: ct).ConfigureAwait(false);
                 if (res is not null) state.ResolvedIp = DohResolver.Dial(new Uri(state.Url).Host, res.Value.Ips).ToString();
             }
 
             var uri = new Uri(state.Url);
-            if (IsCacheFlyHost(uri.Host, state.ResolvedIp) && state.MaskSni)
+            if (state.Proxy is null && IsCacheFlyHost(uri.Host, state.ResolvedIp) && state.MaskSni)
             {
                 await ForwardCacheflyMaskedAsync(ctx, state, token, ct).ConfigureAwait(false);
                 return;
@@ -242,12 +269,12 @@ public sealed class MediaProxy : IAsyncDisposable
 			if (state.Headers.TryGetValue("Content-Auth", out var authHdr))
 				Log($"AUTH header={authHdr}");
 			
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var resp = await ClientFor(state).SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             var status = (int)resp.StatusCode;
             Log($"UPSTREAM {status} {state.Url} (token {token})");
 
             // CacheFly 403/451 → retry with masked SNI
-            if (!state.MaskSni && IsCacheFlyHost(uri.Host, state.ResolvedIp) && (status == 403 || status == 451))
+            if (state.Proxy is null && !state.MaskSni && IsCacheFlyHost(uri.Host, state.ResolvedIp) && (status == 403 || status == 451))
             {
                 state.MaskSni = true;
                 state.ResolvedIp = "";
@@ -546,6 +573,8 @@ public sealed class MediaProxy : IAsyncDisposable
         try { _listener.Stop(); _listener.Close(); } catch { }
         if (_loop is not null) try { await _loop.ConfigureAwait(false); } catch { }
         _http.Dispose();
+        foreach (var c in _proxyClients.Values) c.Dispose();
+        _proxyClients.Clear();
         _cts.Dispose();
     }
 }

@@ -219,8 +219,10 @@ public sealed class Channel
     /// required by the community channel's stream host.</summary>
     [JsonPropertyName("directHeaders")] public Dictionary<string, string>? DirectHeaders { get; set; }
 
-    /// <summary>Provenance marker: "community" for world_ip_tv / iptv-org
-    /// channels, null for portal channels.</summary>
+    /// <summary>Provenance marker: "community:cc" (or plain "community") for
+    /// world_ip_tv / iptv-org channels, null for portal channels. The "cc"
+    /// suffix is the channel's country — the UI maps it to that country's
+    /// SOCKS5 egress for geo-restricted streams.</summary>
     [JsonPropertyName("source")] public string? Source { get; set; }
 
     /// <summary>Convenience: this channel plays from a direct URL and never

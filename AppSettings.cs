@@ -70,6 +70,20 @@ public sealed class AppSettings
     [JsonPropertyName("proxies")]
     public List<ProxyConfig> Proxies { get; set; } = new();
 
+    /// <summary>Playback-only WireGuard egress profiles (e.g. from the VPN.lat
+    /// source). They are NEVER used for provider API calls: the app opens an
+    /// in-process WireGuard tunnel + loopback SOCKS5 proxy only for the video
+    /// player, per country.</summary>
+    [JsonPropertyName("wireGuardProxies")]
+    public List<WireGuardProxyConfig> WireGuardProxies { get; set; } = new();
+
+    /// <summary>Play community IPTV channels through the proxy of the channel's
+    /// own country ("community:cc") instead of the direct egress — the way to
+    /// reach geo-restricted community streams. On by default; channels whose
+    /// country has no configured proxy always play direct.</summary>
+    [JsonPropertyName("useProxyForCommunity")]
+    public bool UseProxyForCommunity { get; set; } = true;
+
     private static string SettingsPath()
     {
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "X1XPortalClient");
@@ -105,4 +119,17 @@ public sealed class AppSettings
             // settings are a convenience — never crash the app over them
         }
     }
+}
+
+/// <summary>Playback-only WireGuard egress profile: a wg-quick config text for
+/// one country, started (in-process tunnel + loopback SOCKS5 proxy) only while
+/// the video player runs. Not a proxy for provider API access.</summary>
+public sealed class WireGuardProxyConfig
+{
+    public string Country { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string ConfigText { get; set; } = "";
+    public string Source { get; set; } = "vpn.lat";
+
+    public override string ToString() => $"{Label} ({Country}) [{Source}]";
 }

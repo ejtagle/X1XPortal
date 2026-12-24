@@ -58,12 +58,44 @@ public static class CommunityIptv
     })
     { Timeout = TimeSpan.FromSeconds(20) };
 
+    /// <summary>Optional egress proxy (SOCKS5 via the loopback bridge) that the
+    /// host hands to the plugin through IProxyConfigurableProvider.SetProxy.
+    /// When set, playlist downloads and stream probes egress through it.</summary>
+    internal static ProxyConfig? _proxy;
+
+    /// <summary>Builds the HttpClient used for every download/probe (plain
+    /// client when direct).</summary>
+    internal static HttpClient ClientFor(ProxyConfig? proxy) =>
+        ProxySupport.CreateSocketClient(proxy, h =>
+            h.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        TimeSpan.FromMinutes(5));
+
+    /// <summary>Probe one stream URL through the configured proxy (or direct):
+    /// returns the HTTP status code, or null when the probe could not complete
+    /// (timeout / connection refused / TLS error). Used to flag geo-restricted
+    /// community streams before the user tries to play them.</summary>
+    internal static async Task<int?> ProbeAsync(string url, CancellationToken ct = default)
+    {
+        try
+        {
+            using var client = ClientFor(_proxy);
+            using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
+            return (int)resp.StatusCode;
+        }
+        catch { return null; }
+    }
+
     /* ─────────────────────────── public API ─────────────────────────── */
 
     /// <summary>Returns the cached catalogue, refreshing from the network when
     /// older than 12 h. Never throws: on a total network failure the last
     /// cache is served stale (up to 30 days) instead.</summary>
-    public static async Task<CommunityIptvResult> LoadAsync(CancellationToken ct = default)
+    public static async Task<CommunityIptvResult> LoadAsync(CancellationToken ct = default) =>
+        await LoadAsync(_proxy, ct).ConfigureAwait(false);
+
+    /// <summary>Same as the parameterless overload, but playlist downloads
+    /// (and stream probes) egress through <paramref name="proxy"/> when set.</summary>
+    public static async Task<CommunityIptvResult> LoadAsync(ProxyConfig? proxy, CancellationToken ct = default)
     {
         var cached = MiniCache.TryGet<CommunityIptvResult>(CacheKey, CacheTtl);
         if (cached?.Channels is { Count: > 0 }) return cached;
@@ -78,12 +110,12 @@ public static class CommunityIptv
         // Pass 1 — world_ip_tv: its entries carry richer names/logos, so they
         // win when the same station is listed by both sources.
         var (wTotal, wFailed, wAdded) = await DownloadSourceAsync(
-            "world_ip_tv", WorldIpTvRaw, WorldIpTvCdn, (file, text) =>
+            "world_ip_tv", WorldIpTvRaw, WorldIpTvCdn, proxy, (file, text) =>
             {
                 var added = 0;
                 var category = CategoryOfWorldFile(file);
                 foreach (var e in M3uEntry.Parse(text))
-                    if (AddChannel(e, category, channels, seenUrls, seenKeys)) added++;
+                    if (AddChannel(e, category, CountryCodeOf(file), channels, seenUrls, seenKeys)) added++;
                 return added;
             }, errors, ct).ConfigureAwait(false);
         fromWorld = wAdded;
@@ -94,12 +126,12 @@ public static class CommunityIptv
 
         // Pass 2 — iptv-org.
         var (oTotal, oFailed, oAdded) = await DownloadSourceAsync(
-            "iptv-org", IptvOrgRaw, IptvOrgCdn, (file, text) =>
+            "iptv-org", IptvOrgRaw, IptvOrgCdn, proxy, (file, text) =>
             {
                 var added = 0;
                 var category = CategoryOfOrgFile(file);
                 foreach (var e in M3uEntry.Parse(text))
-                    if (AddChannel(e, category, channels, seenUrls, seenKeys)) added++;
+                    if (AddChannel(e, category, CountryCodeOf(file), channels, seenUrls, seenKeys)) added++;
                 return added;
             }, errors, ct).ConfigureAwait(false);
         fromIptvOrg = oAdded;
@@ -151,12 +183,20 @@ public static class CommunityIptv
         return CountryNames.Name(cc);
     }
 
+    /// <summary>ISO alpha-2 code of a playlist file ("ar-s" → "ar", "int" → "").</summary>
+    private static string CountryCodeOf(string file)
+    {
+        var stem = Path.GetFileNameWithoutExtension(file);
+        if (stem.Length < 2 || !char.IsLetter(stem[0]) || !char.IsLetter(stem[1])) return "";
+        return stem[..2].ToLowerInvariant();
+    }
+
     /* ─────────────────────────── entry → channel ─────────────────────────── */
 
     /// <summary>De-duplicates and converts one playlist entry into a channel.
     /// Returns true when the channel was added (false = duplicate).
     /// Shared state (channels/seen sets) must be locked by the caller.</summary>
-    internal static bool AddChannel(M3uEntry e, string category,
+    internal static bool AddChannel(M3uEntry e, string category, string cc,
         List<ProviderLiveChannel> channels, HashSet<string> seenUrls, HashSet<string> seenKeys)
     {
         var url = e.Url.Trim();
@@ -183,7 +223,9 @@ public static class CommunityIptv
             IconUrl: e.Logo.Length > 0 ? e.Logo : null,
             DirectUrl: url,
             Headers: e.Headers.Count > 0 ? new Dictionary<string, string>(e.Headers) : null,
-            Source: "community",
+            // "community:cc" — the UI maps the suffix to that country's
+            // SOCKS5 bridge, so geo-restricted streams play through it.
+            Source: cc.Length == 2 ? "community:" + cc : "community",
             Format: GuessFormat(url)));
         return true;
     }
@@ -225,10 +267,10 @@ public static class CommunityIptv
     /// under a lock). 8 parallel downloads, bounded by a 3-minute budget so a
     /// slow mirror cannot stall startup.</summary>
     private static async Task<SourceStats> DownloadSourceAsync(
-        string sourceName, string rawBase, string cdnBase,
+        string sourceName, string rawBase, string cdnBase, ProxyConfig? proxy,
         Func<string, string, int> consume, List<string> errors, CancellationToken ct)
     {
-        var files = await ListFilesAsync(sourceName, errors, ct).ConfigureAwait(false);
+        var files = await ListFilesAsync(sourceName, proxy, errors, ct).ConfigureAwait(false);
         var total = files.Count;
         if (total == 0) return new SourceStats(0, 0, 0);
 
@@ -252,7 +294,7 @@ public static class CommunityIptv
                 try
                 {
                     var text = await DownloadWithFallbackAsync(
-                        rawBase + "/" + file, cdnBase + "/" + file, cts.Token)
+                        rawBase + "/" + file, cdnBase + "/" + file, proxy, cts.Token)
                         .ConfigureAwait(false);
                     if (text is null)
                     {
@@ -277,17 +319,18 @@ public static class CommunityIptv
     }
 
     /// <summary>One playlist: raw.githubusercontent first, jsDelivr fallback.</summary>
-    private static async Task<string?> DownloadWithFallbackAsync(string rawUrl, string cdnUrl, CancellationToken ct)
+    private static async Task<string?> DownloadWithFallbackAsync(string rawUrl, string cdnUrl, ProxyConfig? proxy, CancellationToken ct)
     {
-        var text = await TryGetAsync(rawUrl, ct).ConfigureAwait(false);
-        return text ?? await TryGetAsync(cdnUrl, ct).ConfigureAwait(false);
+        var text = await TryGetAsync(rawUrl, proxy, ct).ConfigureAwait(false);
+        return text ?? await TryGetAsync(cdnUrl, proxy, ct).ConfigureAwait(false);
     }
 
-    private static async Task<string?> TryGetAsync(string url, CancellationToken ct)
+    private static async Task<string?> TryGetAsync(string url, ProxyConfig? proxy, CancellationToken ct)
     {
         try
         {
-            using var resp = await Http.GetAsync(url, ct).ConfigureAwait(false);
+            using var client = ClientFor(proxy);
+            using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
             return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         }
@@ -299,7 +342,7 @@ public static class CommunityIptv
     /// {cc}.m3u, {cc}-{x}.m3u, {cc}_{x}.m3u and int.m3u. Falls back to the
     /// static code list when the API is unreachable.</summary>
     private static async Task<List<string>> ListFilesAsync(
-        string sourceName, List<string> errors, CancellationToken ct)
+        string sourceName, ProxyConfig? proxy, List<string> errors, CancellationToken ct)
     {
         var (owner, repo, branch, dir) = sourceName switch
         {
@@ -310,7 +353,7 @@ public static class CommunityIptv
         try
         {
             var json = await TryGetAsync(
-                $"https://data.jsdelivr.com/v1/packages/gh/{owner}/{repo}@{branch}?structure=flat", ct)
+                $"https://data.jsdelivr.com/v1/packages/gh/{owner}/{repo}@{branch}?structure=flat", proxy, ct)
                 .ConfigureAwait(false);
             if (json is not null)
             {

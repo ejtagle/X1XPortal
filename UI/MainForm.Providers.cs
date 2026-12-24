@@ -1,5 +1,6 @@
 using System.Text;
 using X1XPortalClient.Abstractions;
+using X1XPortalClient.Playback;
 
 namespace X1XPortalClient.UI;
 
@@ -43,8 +44,10 @@ public sealed partial class MainForm
     {
         // Providers that need UI-managed persistence (IStoreAwareProvider) get
         // their store attached before any ConfigureAsync call — the UI owns
-        // persistence; providers never touch disk themselves.
-        foreach (var p in _providers.Providers.OfType<IStoreAwareProvider>())
+        // persistence; providers never touch disk themselves. Content plugins
+        // and live-channel plugins are both included (de-duplicated by instance).
+        foreach (var p in _providers.Providers.OfType<IStoreAwareProvider>()
+                     .Concat(_providers.LiveProviders.OfType<IStoreAwareProvider>()).Distinct())
         {
             var id = (p is IContentProvider cp) ? cp.Id : (p as ILiveChannelListProvider)?.Id ?? "";
             if (id.Length == 0) continue;
@@ -55,7 +58,9 @@ public sealed partial class MainForm
         if (_settings.ProviderCredentials.Count == 0) return;
         foreach (var (id, creds) in _settings.ProviderCredentials)
         {
-            var component = ProviderById(id) as IAuthConfigurable ?? (_client as IAuthConfigurable);
+            var component = ProviderById(id) as IAuthConfigurable
+                ?? _providers.LiveProviders.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) as IAuthConfigurable
+                ?? (_client as IAuthConfigurable);
             if (component is null || !string.Equals(component.Id, id, StringComparison.OrdinalIgnoreCase)) continue;
             _ = Task.Run(async () =>
             {
@@ -115,6 +120,11 @@ public sealed partial class MainForm
         var components = new List<IAuthConfigurable>();
         if (_client is IAuthConfigurable portal) components.Add(portal);
         components.AddRange(_providers.Providers.OfType<IAuthConfigurableProvider>());
+        // live-channel plugins (e.g. the SOCKS5 list provider) can also carry
+        // credentials — list them too, de-duplicated by id.
+        foreach (var lp in _providers.LiveProviders)
+            if (lp is IAuthConfigurable lc && !components.Any(c => string.Equals(c.Id, lc.Id, StringComparison.OrdinalIgnoreCase)))
+                components.Add(lc);
         using var dlg = new ProviderLoginDialog(components, _settings);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         // re-apply (ConfigureAsync may have replaced the session) and refresh
@@ -344,15 +354,36 @@ public sealed partial class MainForm
             else
                 rcPort = FindFreeTcpPort();
 
-            var proc = PlayerLauncher.Play(player, session.PrimaryUrl, session.SubtitlePath, null, _settings,
-                isLive: session.IsLive, secondUrl: session.SecondaryUrl, ipcPipeName: pipeName, vlcRcPort: rcPort,
-                proxyUrl: ProxyUrlForProvider(hit.ProviderId));
+            // playback-only WireGuard egress for this provider's region (if a
+            // WireGuard profile for that country is configured)
+            PlaybackProxySession? wgSession = null;
+            var providerProxyUrl = ProxyUrlForProvider(hit.ProviderId);
+            var colon = hit.ProviderId.IndexOf(':');
+            if (colon > 0)
+            {
+                wgSession = await PlaybackProxies.TryStartAsync(_settings, hit.ProviderId[(colon + 1)..]);
+                if (wgSession is not null) providerProxyUrl = wgSession.HttpProxyUrl;
+            }
+
+            System.Diagnostics.Process? proc;
+            try
+            {
+                proc = PlayerLauncher.Play(player, session.PrimaryUrl, session.SubtitlePath, null, _settings,
+                    isLive: session.IsLive, secondUrl: session.SecondaryUrl, ipcPipeName: pipeName, vlcRcPort: rcPort,
+                    proxyUrl: providerProxyUrl);
+            }
+            catch
+            {
+                if (wgSession is not null) await wgSession.DisposeAsync();
+                throw;
+            }
 
             // keep the session alive for the whole playback; dispose when the player exits
             _ = Task.Run(async () =>
             {
                 try { if (proc is not null) await proc.WaitForExitAsync().ConfigureAwait(false); }
                 catch { }
+                if (wgSession is not null) await wgSession.DisposeAsync().ConfigureAwait(false);
                 await session.DisposeAsync().ConfigureAwait(false);
             });
 

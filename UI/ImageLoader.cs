@@ -44,6 +44,22 @@ public static class ImageLoader
         if (string.IsNullOrWhiteSpace(url)) return null;
         var u = url.Trim();
         if (u.StartsWith("//")) u = "http:" + u;
+
+        // data: URI (e.g. a plugin's embedded logo) — decode inline, no network
+        if (u.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            var comma = u.IndexOf(',');
+            if (comma < 0) return null;
+            var payload = u[(comma + 1)..];
+            try
+            {
+                using var ms = new MemoryStream(Convert.FromBase64String(payload));
+                using var tmp = Image.FromStream(ms);
+                return new Bitmap(tmp);
+            }
+            catch { return null; }
+        }
+
         if (!u.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
 
         lock (Gate)

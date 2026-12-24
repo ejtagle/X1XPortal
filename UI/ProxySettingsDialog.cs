@@ -11,30 +11,40 @@ namespace X1XPortalClient.UI;
 public sealed class ProxySettingsDialog : Form
 {
     private readonly AppSettings _settings;
+    private readonly ISocks5ListProvider? _socks;
     private readonly TextBox _txtCountry = new() { Location = new Point(120, 28), Width = 90 };
     private readonly Label _lblDetected = new() { Location = new Point(220, 30), AutoSize = true, ForeColor = SystemColors.GrayText };
     private readonly ListView _lvProxies = new() { Location = new Point(12, 64), Size = new Size(600, 180) };
     private readonly Button _btnAdd = new() { Text = "Add…", Location = new Point(12, 252), Width = 80 };
     private readonly Button _btnEdit = new() { Text = "Edit…", Location = new Point(98, 252), Width = 80 };
     private readonly Button _btnRemove = new() { Text = "Remove", Location = new Point(184, 252), Width = 80 };
+    private readonly CheckBox _chkCommunity = new()
+    {
+        Text = "Play community IPTV streams through their own country's proxy",
+        Location = new Point(12, 284),
+        AutoSize = true,
+    };
     private readonly Label _lblHint = new()
     {
-        Location = new Point(280, 256),
-        Size = new Size(330, 40),
+        Location = new Point(12, 310),
+        AutoSize = true,
+        MaximumSize = new Size(600, 0),
         ForeColor = SystemColors.GrayText,
-        Text = "Providers support the regions listed below. Each proxy country instantiates that provider again through its SOCKS5 egress (e.g. PlutoTV US).",
+        Text = "Each proxy country instantiates regional provider instances (e.g. PlutoTV US). Community IPTV plays through the selected country's egress when checked.",
     };
 
-    public ProxySettingsDialog(AppSettings settings)
+    public ProxySettingsDialog(AppSettings settings, ISocks5ListProvider? socks = null)
     {
         _settings = settings;
+        _socks = socks;
+        _chkCommunity.Checked = settings.UseProxyForCommunity;
         Text = "Network / proxies";
         Font = new Font("Segoe UI", 9f);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(624, 300);
+        ClientSize = new Size(624, 416);
 
         var lblCountry = new Label { Text = "Home country:", Location = new Point(12, 30), AutoSize = true };
         var btnDetect = new Button { Text = "Detect", Location = new Point(330, 26), Width = 80 };
@@ -59,22 +69,55 @@ public sealed class ProxySettingsDialog : Form
         _lvProxies.DoubleClick += (_, _) => EditSelected();
         RefreshList();
 
-        var btnOk = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(452, 260), Width = 90 };
-        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(548, 260), Width = 70 };
+        var btnOk = new Button { Text = "Save", DialogResult = DialogResult.OK, Location = new Point(452, 416), Width = 90 };
+        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(548, 416), Width = 70 };
+
+        // plugin fallback: when the user has no proxy for a country, the SOCKS5
+        // list provider reports public servers for it — let them be added here.
+        var btnFetch = new Button { Text = "Fetch servers…", Location = new Point(270, 252), Width = 110 };
+        btnFetch.Click += async (_, _) =>
+        {
+            var servers = await FetchPluginServersAsync();
+            if (servers.Count == 0) return;
+            using var picker = new Socks5PickerDialog(servers);
+            if (picker.ShowDialog(this) == DialogResult.OK && picker.Selected is { } sel)
+            {
+                var cc = string.IsNullOrEmpty(sel.Country) ? "US" : sel.Country.ToUpperInvariant();
+                if (!string.IsNullOrEmpty(sel.WireGuardConfig))
+                {
+                    // WireGuard egress: playback-only profile (in-process tunnel),
+                    // never a provider-API proxy. One profile per country.
+                    _settings.WireGuardProxies.RemoveAll(w => string.Equals(w.Country, cc, StringComparison.OrdinalIgnoreCase));
+                    _settings.WireGuardProxies.Add(new WireGuardProxyConfig
+                    {
+                        Country = cc, Label = sel.Host, ConfigText = sel.WireGuardConfig!, Source = sel.Source,
+                    });
+                }
+                else
+                {
+                    _settings.Proxies.Add(new ProxyConfig(sel.Host, sel.Port, sel.UserName, sel.Password, cc));
+                }
+                _settings.Save();
+                RefreshList();
+            }
+        };
+
         _btnAdd.Click += (_, _) => EditEntry(null);
         _btnEdit.Click += (_, _) => EditSelected();
         _btnRemove.Click += (_, _) =>
         {
             if (_lvProxies.SelectedItems.Count == 0) return;
-            var cfg = (ProxyConfig)_lvProxies.SelectedItems[0].Tag!;
-            _settings.Proxies.Remove(cfg);
+            if (_lvProxies.SelectedItems[0].Tag is WireGuardProxyConfig wgc)
+                _settings.WireGuardProxies.Remove(wgc);
+            else if (_lvProxies.SelectedItems[0].Tag is ProxyConfig cfg)
+                _settings.Proxies.Remove(cfg);
             _settings.Save();
             RefreshList();
         };
 
-        Controls.AddRange(new Control[] { lblCountry, _txtCountry, btnDetect, _lblDetected, _lvProxies, _btnAdd, _btnEdit, _btnRemove, _lblHint, btnOk, btnCancel });
         AcceptButton = btnOk;
         CancelButton = btnCancel;
+        Controls.AddRange(new Control[] { lblCountry, _txtCountry, btnDetect, _lblDetected, _lvProxies, _btnAdd, _btnEdit, _btnRemove, btnFetch, _chkCommunity, _lblHint, btnOk, btnCancel });
         Shown += async (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(_settings.HomeCountry))
@@ -96,12 +139,51 @@ public sealed class ProxySettingsDialog : Form
             item.SubItems.Add(string.IsNullOrEmpty(p.UserName) ? "—" : p.UserName);
             _lvProxies.Items.Add(item);
         }
+        foreach (var w in _settings.WireGuardProxies)
+        {
+            var item = new ListViewItem(w.Label) { Tag = w };
+            item.SubItems.Add("WireGuard");
+            item.SubItems.Add($"{CountryNames.Name(w.Country)} ({w.Country.ToUpperInvariant()})");
+            item.SubItems.Add(w.Source);
+            _lvProxies.Items.Add(item);
+        }
     }
 
     private void EditSelected()
     {
         if (_lvProxies.SelectedItems.Count == 0) return;
+        if (_lvProxies.SelectedItems[0].Tag is WireGuardProxyConfig) return; // fetched profile — remove and re-fetch to change
         EditEntry((ProxyConfig)_lvProxies.SelectedItems[0].Tag!);
+    }
+
+    /// <summary>Fetch the plugin-reported servers for the home country (or the
+    /// first supported country when none is set). Returns the merged list, or an
+    /// empty list when no plugin is loaded. Never throws.</summary>
+    private async Task<List<Socks5Server>> FetchPluginServersAsync()
+    {
+        try
+        {
+            if (_socks is null)
+            {
+                MessageBox.Show(this, "No SOCKS5 list provider plugin is loaded. Drop X1XPortal.Providers.Socks5.dll into the plugins folder and restart.",
+                    "Network / proxies", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return new List<Socks5Server>();
+            }
+            var cc = _txtCountry.Text.Trim().ToUpperInvariant();
+            if (cc.Length != 2 || !cc.All(char.IsLetter))
+            {
+                var supported = _socks.SupportedCountries;
+                cc = supported.Count > 0 ? supported[0] : "us";
+            }
+            var servers = await _socks.GetServersAsync(cc, CancellationToken.None);
+            return servers.ToList();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Fetching servers failed: " + ex.Message,
+                "Network / proxies", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return new List<Socks5Server>();
+        }
     }
 
     private void EditEntry(ProxyConfig? existing)
@@ -167,10 +249,69 @@ public sealed class ProxySettingsDialog : Form
         base.OnFormClosing(e);
         if (DialogResult == DialogResult.OK)
         {
+            _settings.UseProxyForCommunity = _chkCommunity.Checked;
             var cc = _txtCountry.Text.Trim().ToUpperInvariant();
             if (cc.Length == 2 && cc.All(char.IsLetter))
                 _settings.HomeCountry = cc;
             _settings.Save();
         }
+    }
+}
+
+/// <summary>Picker for plugin-reported SOCKS5 servers: one row per server
+/// (host:port, country, source, credentials), double-click or Add to select
+/// one. The selected server becomes a <see cref="ProxyConfig"/> the app can
+/// add to its proxy list.</summary>
+public sealed class Socks5PickerDialog : Form
+{
+    private readonly List<Socks5Server> _servers;
+    private readonly ListView _lv = new() { Location = new Point(12, 42), Size = new Size(600, 260) };
+
+    /// <summary>The server the user picked (null until Add is clicked).</summary>
+    public Socks5Server? Selected { get; private set; }
+
+    public Socks5PickerDialog(IReadOnlyList<Socks5Server> servers)
+    {
+        _servers = servers.ToList();
+        Text = "Pick a SOCKS5 server";
+        Font = new Font("Segoe UI", 9f);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(624, 340);
+
+        var colHost = new ColumnHeader { Text = "Host", Width = 200 };
+        var colPort = new ColumnHeader { Text = "Port", Width = 70 };
+        var colCountry = new ColumnHeader { Text = "Country", Width = 180 };
+        var colSource = new ColumnHeader { Text = "Source", Width = 100 };
+        var colCreds = new ColumnHeader { Text = "Credentials", Width = 120 };
+        _lv.Columns.AddRange(new[] { colHost, colPort, colCountry, colSource, colCreds });
+        _lv.FullRowSelect = true;
+        _lv.HideSelection = false;
+        _lv.View = View.Details;
+        _lv.DoubleClick += (_, _) => Pick();
+        foreach (var s in _servers)
+        {
+            var item = new ListViewItem(s.Host) { Tag = s };
+            item.SubItems.Add(s.Port.ToString());
+            item.SubItems.Add(string.IsNullOrEmpty(s.Country) ? "—" : $"{CountryNames.Name(s.Country)} ({s.Country.ToUpperInvariant()})");
+            item.SubItems.Add(s.Source);
+            item.SubItems.Add(string.IsNullOrEmpty(s.UserName) ? "—" : s.UserName);
+            _lv.Items.Add(item);
+        }
+
+        var btnOk = new Button { Text = "Add", DialogResult = DialogResult.OK, Location = new Point(452, 308), Width = 90 };
+        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(548, 308), Width = 70 };
+        btnOk.Click += (_, _) => Pick();
+        Controls.AddRange(new Control[] { _lv, btnOk, btnCancel });
+        AcceptButton = btnOk;
+        CancelButton = btnCancel;
+    }
+
+    private void Pick()
+    {
+        if (_lv.SelectedItems.Count == 0) return;
+        Selected = (Socks5Server)_lv.SelectedItems[0].Tag!;
     }
 }

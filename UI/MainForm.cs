@@ -581,6 +581,23 @@ public sealed partial class MainForm : Form
             var liveProviders = _providers.LiveProviders;
             if (liveProviders.Count == 0) return;
 
+            // hand the non-regional list providers their proxy (community lists:
+            // the home-country proxy routes playlist downloads through SOCKS5).
+            // Regional provider instances already got their own proxy from the
+            // host — don't overwrite those.
+            var homeProxy = _settings.HomeCountry.Length == 2
+                ? _settings.Proxies.FirstOrDefault(x =>
+                    string.Equals(x.Country, _settings.HomeCountry, StringComparison.OrdinalIgnoreCase))
+                : null;
+            // The SOCKS5 list plugin downloads through the home-country proxy
+            // when the user configured one (IProxyConfigurableProvider).
+            if (_providers.ProxyConfigurable.Count > 0)
+                foreach (var p in _providers.ProxyConfigurable)
+                    p.SetProxy(homeProxy);
+            foreach (var p in liveProviders)
+                if (p is IProxyConfigurableProvider pc && p is not IRegionalProvider)
+                    pc.SetProxy(homeProxy);
+
             SetStatus($"Loading community channel lists ({liveProviders.Count} provider(s)) …");
             // fetch every provider's list in parallel — a slow list never delays
             // the others
@@ -980,9 +997,12 @@ public sealed partial class MainForm : Form
         var item = new ListViewItem((index + 1).ToString()) { Tag = c };
         if (!string.IsNullOrEmpty(iconKey))
             item.ImageKey = iconKey;
-        // regional channels carry a ":cc" source — show them as "PlutoTV US"
+        // regional channels carry a ":cc" source — show them as "PlutoTV US";
+        // community entries ("community:cc") show their plain name (the country
+        // is already part of the category / details panel).
         var displayName = c.Name ?? "";
-        if (c.Source is { } src && src.Contains(':'))
+        if (c.Source is { } src && src.Contains(':') &&
+            !src.StartsWith("community:", StringComparison.OrdinalIgnoreCase))
             displayName += " " + src[(src.IndexOf(':') + 1)..].ToUpperInvariant();
         item.SubItems.Add(displayName);
         item.SubItems.Add(c.Quality ?? "");
@@ -1132,7 +1152,7 @@ public sealed partial class MainForm : Form
     /// and refreshes everything that depends on it.</summary>
     private void EditNetwork()
     {
-        using var dlg = new ProxySettingsDialog(_settings);
+        using var dlg = new ProxySettingsDialog(_settings, _providers.SocksProviders.FirstOrDefault());
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         RebuildProviders();
         _ = LoadCommunityInBackgroundAsync();

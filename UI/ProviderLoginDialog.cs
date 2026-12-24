@@ -40,7 +40,26 @@ public sealed class ProviderLoginDialog : Form
         foreach (var p in rows)
         {
             var creds = _settings.ProviderCredentials.TryGetValue(p.Id, out var c) ? c : new ProviderCredentials();
-            Controls.Add(new Label { Text = p.DisplayName, Location = new Point(12, y + 2), AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
+
+            // logo: shown next to the name when the component exposes one
+            // (ISocks5ListProvider.LogoUrl); other components render name-only.
+            var nameX = 12;
+            if (p is ISocks5ListProvider sp && !string.IsNullOrEmpty(sp.LogoUrl))
+            {
+                var logo = new PictureBox { Location = new Point(12, y + 2), Size = new Size(24, 24), SizeMode = PictureBoxSizeMode.Zoom };
+                Controls.Add(logo);
+                nameX = 42;
+                var url = sp.LogoUrl;
+                _ = Task.Run(async () =>
+                {
+                    var img = await ImageLoader.LoadAsync(url).ConfigureAwait(false);
+                    if (img is null || logo.IsDisposed) return;
+                    void Apply() => logo.Image = img;
+                    if (logo.InvokeRequired) logo.Invoke(Apply); else Apply();
+                });
+            }
+
+            Controls.Add(new Label { Text = p.DisplayName, Location = new Point(nameX, y + 2), AutoSize = true, Font = new Font(Font, FontStyle.Bold) });
             var hintHeight = 0;
             if (!string.IsNullOrEmpty(p.AuthHint))
             {

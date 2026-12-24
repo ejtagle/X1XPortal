@@ -43,6 +43,18 @@ public sealed class ProviderHost
     public IReadOnlyList<IEpgProvider> EpgProviders =>
         _loaded.ConvertAll(l => l.Provider).OfType<IEpgProvider>().ToList();
 
+    /// <summary>SOCKS5 list providers (public proxy servers per country), in
+    /// discovery order. Used as the fallback when the user has no proxy
+    /// configured for a country.</summary>
+    public IReadOnlyList<ISocks5ListProvider> SocksProviders =>
+        _loaded.ConvertAll(l => l.Provider).OfType<ISocks5ListProvider>().ToList();
+
+    /// <summary>Plugins that accept a proxy for their own HTTP traffic (the
+    /// SOCKS5 list provider routes its list downloads through a proxy when the
+    /// user configures one). In discovery order.</summary>
+    public IReadOnlyList<IProxyConfigurableProvider> ProxyConfigurable =>
+        _loaded.ConvertAll(l => l.Provider).OfType<IProxyConfigurableProvider>().ToList();
+
     /// <summary>Provider ids, in discovery order (used to build the search-scope
     /// dropdown: Portal + one entry per plugin).</summary>
     public static IReadOnlyList<string> ProviderIds(string? pluginsDir = null) =>

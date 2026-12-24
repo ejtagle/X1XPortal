@@ -2,6 +2,7 @@ using System.Text;
 using X1XPortalClient.Abstractions;
 using X1XPortalClient.Crypto;
 using X1XPortalClient.Portal;
+using X1XPortalClient.Playback;
 using X1XPortalClient.Relay;
 
 namespace X1XPortalClient.UI;
@@ -100,12 +101,26 @@ public sealed partial class MainForm
         {
             var sb = new StringBuilder();
             sb.AppendLine($"Channel — {c.Name}");
-            sb.AppendLine($"source: {(c.Source == "community" ? "community list (world_ip_tv / iptv-org)" : c.Source)}   country: {c.Category}");
+            var srcBase = (c.Source ?? "").Split(':')[0];
+            sb.AppendLine($"source: {(srcBase == "community" ? "community list (world_ip_tv / iptv-org)" : c.Source)}   country: {c.Category}");
             if (!string.IsNullOrEmpty(c.Quality)) sb.AppendLine($"quality: {c.Quality}");
             if (!string.IsNullOrEmpty(c.SupportVideoType)) sb.AppendLine($"format: {c.SupportVideoType}");
             if (!string.IsNullOrEmpty(c.Tags)) sb.AppendLine($"group: {c.Tags}");
             if (c.DirectHeaders is { Count: > 0 })
                 sb.AppendLine($"requires headers: {string.Join(", ", c.DirectHeaders.Keys)}");
+            if (c.Source is { } src && src.Contains(':'))
+            {
+                var cc = src[(src.IndexOf(':') + 1)..].ToUpperInvariant();
+                var proxy = _settings.Proxies.FirstOrDefault(p =>
+                    string.Equals(p.Country, cc, StringComparison.OrdinalIgnoreCase));
+                var gated = src.StartsWith("community:", StringComparison.OrdinalIgnoreCase)
+                            && !_settings.UseProxyForCommunity;
+                sb.AppendLine(proxy is null
+                    ? $"egress: {cc} (no proxy configured — direct access)"
+                    : gated
+                        ? $"egress: direct (proxy {proxy.Host}:{proxy.Port} for {cc} available — enable in Network settings)"
+                        : $"egress: {cc} via SOCKS5 {proxy.Host}:{proxy.Port}");
+            }
             sb.AppendLine($"\r\nstream url:\r\n{c.DirectUrl}");
             _txtInfo.Text = sb.ToString();
 
@@ -679,22 +694,68 @@ public sealed partial class MainForm
                 var player = PlayerLauncher.EnsurePlayer(this, _settings);
                 if (player is null) return;
 
-                string playUrl = dc.DirectUrl!;
-                if (dc.DirectHeaders is { Count: > 0 })
+                // egress: community channels carry their country in the source
+                // ("community:cc") — play through that country's SOCKS5 proxy
+                // when the user enabled it (geo-restricted streams); regional
+                // provider channels ("plutotv:us") always keep their proxy.
+                ProxyConfig? egress = null;
+                string? egressCountry = null;
+                if (dc.Source is { } egSrc && egSrc.Contains(':'))
                 {
-                    _mediaProxy ??= new MediaProxy();
-                    try { _mediaProxy.Start(); } catch { }
-                    var token = _mediaProxy.Add(dc.DirectUrl!, new Dictionary<string, string>(dc.DirectHeaders),
-                        0, "", isLive: true, is247: true);
-                    playUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
-                    SetStatus("Playing community channel via local proxy (custom headers): " + playUrl);
+                    var isCommunity = egSrc.StartsWith("community:", StringComparison.OrdinalIgnoreCase);
+                    if (!isCommunity || _settings.UseProxyForCommunity)
+                    {
+                        var cc = egSrc[(egSrc.IndexOf(':') + 1)..];
+                        egressCountry = cc;
+                        egress = _settings.Proxies.FirstOrDefault(p =>
+                            string.Equals(p.Country, cc, StringComparison.OrdinalIgnoreCase));
+                    }
                 }
-                else
+
+                // playback-only WireGuard egress: started here, disposed when the
+                // player exits. Never handed to provider API calls.
+                PlaybackProxySession? wgSession = null;
+                try
                 {
-                    SetStatus("Playing community channel: " + playUrl);
+                    if (egressCountry is not null)
+                        wgSession = await PlaybackProxies.TryStartAsync(_settings, egressCountry);
+                    var relayEgress = wgSession?.LoopbackConfig ?? egress;
+
+                    string playUrl = dc.DirectUrl!;
+                    if (dc.DirectHeaders is { Count: > 0 })
+                    {
+                        _mediaProxy ??= new MediaProxy();
+                        try { _mediaProxy.Start(); } catch { }
+                        // the local relay fetches upstream; hand it the egress proxy
+                        // so custom headers and the SOCKS5 tunnel work together.
+                        var token = _mediaProxy.Add(dc.DirectUrl!, new Dictionary<string, string>(dc.DirectHeaders),
+                            0, "", isLive: true, is247: true, proxy: relayEgress);
+                        playUrl = $"{_mediaProxy.BaseUrl}/media/{token}/stream.m3u8";
+                        SetStatus(egress is null
+                            ? "Playing community channel via local proxy (custom headers): " + playUrl
+                            : $"Playing community channel via local proxy + SOCKS5 {egress.Country.ToUpperInvariant()} egress: " + playUrl);
+                    }
+                    else
+                    {
+                        SetStatus(egress is null
+                            ? "Playing community channel: " + playUrl
+                            : $"Playing community channel via SOCKS5 {egress.Country.ToUpperInvariant()} egress: " + playUrl);
+                    }
+                    // when the local relay is used, the relay itself egresses; mpv
+                    // must not be pointed at the bridge for its loopback URL.
+                    var proc = PlayerLauncher.Play(player, playUrl, DownloadSubtitleIfNeeded(), null, _settings, isLive: true,
+                        proxyUrl: dc.DirectHeaders is { Count: > 0 } ? null : (wgSession?.HttpProxyUrl ?? ProxySupport.ProxyUrlFor(egress)));
+                    if (wgSession is not null && proc is not null)
+                    {
+                        var s = wgSession;
+                        wgSession = null;
+                        _ = Task.Run(async () => { try { await proc.WaitForExitAsync(); } catch { } await s.DisposeAsync(); });
+                    }
                 }
-                PlayerLauncher.Play(player, playUrl, DownloadSubtitleIfNeeded(), null, _settings, isLive: true,
-                    proxyUrl: ProxyUrlForProvider(dc.Source ?? ""));
+                finally
+                {
+                    if (wgSession is not null) await wgSession.DisposeAsync();
+                }
             }
             catch (Exception ex)
             {
@@ -941,6 +1002,16 @@ public sealed partial class MainForm
             sb.AppendLine($"country/category: {dc.Category}");
             if (!string.IsNullOrEmpty(dc.Quality)) sb.AppendLine($"quality: {dc.Quality}");
             if (!string.IsNullOrEmpty(dc.Tags)) sb.AppendLine($"group: {dc.Tags}");
+            sb.AppendLine($"source marker: {dc.Source ?? "(none)"}");
+            if (dc.Source is { } egSrc && egSrc.Contains(':'))
+            {
+                var cc = egSrc[(egSrc.IndexOf(':') + 1)..].ToUpperInvariant();
+                var proxy = _settings.Proxies.FirstOrDefault(p =>
+                    string.Equals(p.Country, cc, StringComparison.OrdinalIgnoreCase));
+                sb.AppendLine(proxy is null
+                    ? $"egress proxy: none configured for {cc} (direct)"
+                    : $"egress proxy: {proxy.Host}:{proxy.Port} ({cc}) — {(_settings.UseProxyForCommunity ? "enabled" : "disabled in Network settings")}");
+            }
             sb.AppendLine($"\r\nurl:\r\n  {dc.DirectUrl}");
             if (dc.DirectHeaders is { Count: > 0 })
             {

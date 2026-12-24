@@ -18,6 +18,7 @@ internal static class SourceIcons
     private static readonly Lazy<Bitmap> Flow = new(() => DrawBadge("F", Color.FromArgb(45, 127, 249), Color.White), LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<Bitmap> Canela = new(() => DrawBadge("C", Color.FromArgb(142, 36, 52), Color.White), LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<Bitmap> CineAr = new(() => DrawBadge("CA", Color.FromArgb(107, 78, 155), Color.White), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<Bitmap> Socks5 = new(() => DrawBadge("S5", Color.FromArgb(37, 99, 235), Color.White), LazyThreadSafetyMode.ExecutionAndPublication);
 
     public static Image YoutubeIcon => Youtube.Value;
     public static Image FilmIcon => Film.Value;
@@ -28,6 +29,7 @@ internal static class SourceIcons
     public static Image FlowIcon => Flow.Value;
     public static Image CanelaIcon => Canela.Value;
     public static Image CineArIcon => CineAr.Value;
+    public static Image Socks5Icon => Socks5.Value;
 
     /// <summary>Icon for a provider id: a distinct glyph per known service
     /// (by id), the puzzle icon for any unknown plugin.</summary>
@@ -40,6 +42,7 @@ internal static class SourceIcons
         "flow" => FlowIcon,
         "canelatv" => CanelaIcon,
         "cinear" => CineArIcon,
+        "socks5" => Socks5Icon,
         _ => PuzzleIcon,
     };
 

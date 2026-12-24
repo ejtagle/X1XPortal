@@ -273,11 +273,13 @@ public static class ProxySupport
             await stream.WriteAsync(req.ToArray(), 0, req.Count).ConfigureAwait(false);
             var rep = await ReadExactAsync(stream, 4).ConfigureAwait(false);
             if (rep is null || rep[1] != 0x00) return false;
-            // consume the bound address (ATYP-dependent)
+            // consume the bound address (ATYP-dependent) AND the 2-byte bound
+            // port — leaving the port in the stream corrupts the first tunneled
+            // bytes (TLS ClientHello/ServerHello).
             var atyp = rep[3];
             int addrLen = atyp switch { 0x01 => 4, 0x03 => 1 + rep[4], 0x04 => 16, _ => -1 };
             if (addrLen < 0) return false;
-            var rest = await ReadExactAsync(stream, addrLen).ConfigureAwait(false);
+            var rest = await ReadExactAsync(stream, addrLen + 2).ConfigureAwait(false);
             return rest is not null;
         }
 
