@@ -848,3 +848,17 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * → the content getPage route does not accept search-hit ids; details for search
   hits stay at the cached title/runtime fallback. Proper synopsis would need a
   real explore page id/source API.
+
+## Round 32 — Disney+ ID spaces differ (public web entity ids)
+
+* Web search results for Disney+ show the public website uses yet another id:
+  e.g. Moana (2016) → `https://www.disneyplus.com/browse/entity-e8896bfa-1052-41f7-ae2e-00255d77cf05`
+  (also `/en-gb/browse/entity-…`), Moana 2 → `…/whats-on/entity-a21ee2fc-421e-4839-bfcc-0bf2ba815875`
+  or `…/movies/moana-2/63iJerTm3znF`.
+  The content getSiteSearch hit for Moana has contentId `42dc2dbf-…` / mediaId
+  `35c358e8-…` — **not** the web entity UUID `e8896bfa-…` (nor a21ee2fc…).
+* Tried `/whats-on/entity-<contentId>` and `/whats-on/entity-<mediaId>` → 404
+  (both). `/browse/entity-<contentId|mediaId|programId>` were 404 earlier.
+* → the search hit id can't be converted to the public entity UUID with what
+  we have (looks like the web entity id comes from a different namespace /
+  explore). Keep the search-hit cache fallback for details.
