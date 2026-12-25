@@ -60,6 +60,7 @@ public sealed partial class MainForm
         {
             var component = ProviderById(id) as IAuthConfigurable
                 ?? _providers.LiveProviders.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) as IAuthConfigurable
+                ?? Socks5Host.Shared.Providers.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) as IAuthConfigurable
                 ?? (_client as IAuthConfigurable);
             if (component is null || !string.Equals(component.Id, id, StringComparison.OrdinalIgnoreCase)) continue;
             _ = Task.Run(async () =>
@@ -123,6 +124,10 @@ public sealed partial class MainForm
         foreach (var lp in _providers.LiveProviders)
             if (lp is IAuthConfigurable lc && !components.Any(c => string.Equals(c.Id, lc.Id, StringComparison.OrdinalIgnoreCase)))
                 components.Add(lc);
+        // SOCKS5 source plugins may also carry credentials / QR login (e.g. Proton VPN).
+        foreach (var sp in Socks5Host.Shared.Providers.OfType<IAuthConfigurable>())
+            if (!components.Any(c => string.Equals(c.Id, sp.Id, StringComparison.OrdinalIgnoreCase)))
+                components.Add(sp);
         using var dlg = new ProviderLoginDialog(components, _settings);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         // re-apply (ConfigureAsync may have replaced the session) and refresh

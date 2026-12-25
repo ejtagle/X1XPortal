@@ -122,6 +122,10 @@
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <Private>false</Private>
     </ProjectReference>
+    <ProjectReference Include="X1XPortal.Socks5Providers.ProtonVpn\X1XPortal.Socks5Providers.ProtonVpn.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
     <!-- CDM plugins: one DLL per CDM implementation -> plugins\cdm -->
     <ProjectReference Include="X1XPortal.Cdms.WidevineForged\X1XPortal.Cdms.WidevineForged.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
@@ -142,6 +146,7 @@
     <Compile Remove="X1XPortal.Socks5Providers.ProxyScrape\**\*.cs" />
     <Compile Remove="X1XPortal.Socks5Providers.TheSpeedX\**\*.cs" />
     <Compile Remove="X1XPortal.Socks5Providers.VpnLat\**\*.cs" />
+    <Compile Remove="X1XPortal.Socks5Providers.ProtonVpn\**\*.cs" />
     <Compile Remove="X1XPortal.Socks5Providers.Shared\**\*.cs" />
     <Compile Remove="X1XPortal.Cdms.WidevineForged\**\*.cs" />
     <Compile Remove="X1XPortal.Cdms.WidevineNative\**\*.cs" />
@@ -159,6 +164,7 @@
     <None Remove="X1XPortal.Socks5Providers.ProxyScrape\**" />
     <None Remove="X1XPortal.Socks5Providers.TheSpeedX\**" />
     <None Remove="X1XPortal.Socks5Providers.VpnLat\**" />
+    <None Remove="X1XPortal.Socks5Providers.ProtonVpn\**" />
     <None Remove="X1XPortal.Socks5Providers.Shared\**" />
     <None Remove="X1XPortal.Cdms.WidevineForged\**" />
     <None Remove="X1XPortal.Cdms.WidevineNative\**" />
@@ -176,6 +182,7 @@
     <EmbeddedResource Remove="X1XPortal.Socks5Providers.ProxyScrape\**\*" />
     <EmbeddedResource Remove="X1XPortal.Socks5Providers.TheSpeedX\**\*" />
     <EmbeddedResource Remove="X1XPortal.Socks5Providers.VpnLat\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Socks5Providers.ProtonVpn\**\*" />
     <EmbeddedResource Remove="X1XPortal.Socks5Providers.Shared\**\*" />
     <EmbeddedResource Remove="X1XPortal.Cdms.WidevineForged\**\*" />
     <EmbeddedResource Remove="X1XPortal.Cdms.WidevineNative\**\*" />
@@ -218,6 +225,7 @@
       <Socks5Plugin Include="X1XPortal.Socks5Providers.ProxyScrape\bin\$(Configuration)\net8.0\X1XPortal.Socks5Providers.ProxyScrape.dll" />
       <Socks5Plugin Include="X1XPortal.Socks5Providers.TheSpeedX\bin\$(Configuration)\net8.0\X1XPortal.Socks5Providers.TheSpeedX.dll" />
       <Socks5Plugin Include="X1XPortal.Socks5Providers.VpnLat\bin\$(Configuration)\net8.0\X1XPortal.Socks5Providers.VpnLat.dll" />
+      <Socks5Plugin Include="X1XPortal.Socks5Providers.ProtonVpn\bin\$(Configuration)\net8.0\X1XPortal.Socks5Providers.ProtonVpn.dll" />
       <CdmPlugin Include="X1XPortal.Cdms.WidevineForged\bin\$(Configuration)\net8.0\X1XPortal.Cdms.WidevineForged.dll" />
       <CdmPlugin Include="X1XPortal.Cdms.WidevineNative\bin\$(Configuration)\net8.0\X1XPortal.Cdms.WidevineNative.dll" />
     </ItemGroup>
