@@ -153,3 +153,63 @@ Android app facts:
   in the (obfuscated) app layer. Once the bootstrap JSON is available it
   lists all DSS service URLs, including the eventedge (offDeviceLogin)
   and qrcode service configs needed for the QR login implementation.
+
+## Disney+ — runtime capture on WSA (round 5) — config found
+
+* Installed the Disney+ APK on WSA-Next (`adb install` — package manager was
+  not ready immediately after `adb connect`; wait for `sys.boot_completed=1`).
+  Launched with `monkey -p com.disney.disneyplus -c android.intent.category.LAUNCHER 1`.
+  App UI was the Spanish landing page → "INICIAR SESION" → MyDisney
+  "Escribir correo para continuar" e-mail screen (no QR button visible on
+  that path).
+* `adb root` works on WSA (`restarting adbd as root`, uid 0); logged in after
+  that. App data is readable at `/data/data/com.disney.disneyplus`.
+  - `shared_prefs/BAM_SDK_STORAGE.xml` (204 KB) caches the whole DSS config.
+  - Key `BAMSDK_disney-svod-3d9324fc_prod_CONFIGURATION` = JSON string
+    (extract: xml string → `html.unescape` → json.loads → json.loads again).
+  - **Exact bootstrap URL** (key `..._CONFIGURATION_ETAG_URL`):
+    `https://client-sdk-configs.bamgrid.com/bam-sdk/v7.0/disney-svod-3d9324fc/android/v27.0.0/google/handset/prod.json`
+    (version `v27.0.0_v7.0`, ETag `W/"2facad0cf5a3a4ad487d39fff3c470e1"`).
+  - Extracted JSON saved to `%TEMP%\\apks\\dss_config_extracted.json`.
+* DSS config top-level: commonHeaders, commonValues, services, location,
+  errorCases, requestStrategies. `services` keys: account, adEngine, commerce,
+  config, content, customerService, drm, entitlement, externalActivation,
+  media, paywall, purchase, session, subscription, telemetry, token, socket,
+  orchestration, connectionPairing, ripcut, flex, explore, **qrcode**,
+  dictionary, dvr, engage, **eventEdge**, federatedGraph, httpEnvelope,
+  weaponX, ump.
+* **qrcode service**: single endpoint
+  `GET https://prod-frida-origin.bamgrid.com/user/v3/qr` (headers empty in
+  config). This is likely the QR challenge the TV asks for.
+* eventEdge subtree has only `connection` (connectionManagerExtras: http
+  fallback, regionPrefix per AWS region, upgradeRetryPolicies), edgeManagerExtras
+  and envelope categories — no href. The edge URLs/operations are built by the
+  SDK (`com.dss.sdk.internal.eventedge.*`).
+* Some other relevant endpoint names from the config:
+  - token/exchange → POST https://disney.api.edge.bamgrid.com/token
+  - orchestration registerDevice / refreshToken / exchangeDeviceGrantForAccessToken
+    → POST https://disney.api.edge.bamgrid.com/graph/v1/device/graphql
+  - session/getInfo → GET https://disney.api.edge.bamgrid.com/session
+  - flex/offDevice → GET https://disney.api.edge.bamgrid.com/screens/{version}/account/off-device
+  - federatedGraph/query → POST https://login.disney.com/api/graphql
+* Next: call the `/user/v3/qr` endpoint and inspect the response (the SDK
+  `DefaultQRCodeClient` / `QRCodeQueryParams` show which query params/headers
+  it sends), then follow `DefaultEventEdgeManager` to learn how the
+  `urn:dss:event:offDeviceLogin:*` events are subscribed/sent.
+
+Round 5 follow-up: probing `GET https://prod-frida-origin.bamgrid.com/user/v3/qr`
+with bamsdk headers gives
+`400 {"code":400,"error":"url, format and size parameters are required"}` —
+this service is a **URL → PNG QR renderer**, not the login challenge itself.
+`QRCodeQueryParams(url, size, QRCodeFormat.png)` → `DefaultQRCodeClient.getQrCodeUrl`.
+Obfuscated wrapper `defpackage.fbk`:
+
+* `fbk.a(str, ...)` → `getQrCodeUrl(new QRCodeQueryParams(str, 400, QRCodeFormat.png))`
+* `fbk.b(str, str2)` normalizes a `disneyplus.com`-relative path to
+  `https://www.disneyplus.com/<path>`.
+
+So the actual TV login URL is the `str` passed into `fbk.a` / `fbk.b` by the
+(obfuscated) app code — next: find those call sites (search for `fbk` usage /
+string constants containing `/begin`, `/link`, `tv`, etc.) to get the full QR
+payload, then find how the TV polls that login (DSS EventEdge
+`urn:dss:event:offDeviceLogin:*`).
