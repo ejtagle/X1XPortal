@@ -613,6 +613,89 @@ public sealed class CanelaClient : IDisposable
         return list;
     }
 
+    // ── QR / device-code login (as used by the Canela TV Android TV app) ──
+    // Reverse-engineered from the Android TV APK (OAuth device grant, RFC 8628):
+    //   POST https://auth.canela.tv/oauth/device/code  {client_id, scope, audience}
+    //   → {device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval}
+    //   POST https://auth.canela.tv/oauth/token  {client_id, grant_type=device_code, device_code}
+    //   → {access_token, id_token, refresh_token, …}  (or {error:"authorization_pending"})
+
+    public sealed record CanelaDeviceCode(string DeviceCode, string UserCode, string? VerificationUri,
+        string? VerificationUriComplete, int ExpiresIn, int Interval);
+    public sealed record CanelaDeviceToken(string? AccessToken, string? Error, string? ErrorDescription, string RawJson);
+
+    private const string DeviceCodeUrl = "https://auth.canela.tv/oauth/device/code";
+    private const string DeviceTokenUrl = "https://auth.canela.tv/oauth/token";
+    private const string DeviceClientId = "SjP9KAJ0Pr6HgvFjyCDh8L9Fc4xpUz17";
+    private const string DeviceScope = "openid email profile offline_access";
+    private const string DeviceAudience = "https://canela-auth-prod.us.auth0.com/api/v2/";
+    private const string DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code";
+
+    private string _userAccessToken = "";
+    public bool HasUserToken => _userAccessToken.Length > 0;
+
+    /// <summary>Adopt the token blob returned by PollDeviceTokenAsync (its JSON,
+    /// or a raw access token). No validation here.</summary>
+    public void UseUserToken(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) { _userAccessToken = ""; return; }
+        try
+        {
+            using var d = JsonDocument.Parse(token);
+            if (d.RootElement.ValueKind == JsonValueKind.Object
+                && d.RootElement.TryGetProperty("access_token", out var a) && a.ValueKind == JsonValueKind.String)
+                _userAccessToken = a.GetString() ?? "";
+            else _userAccessToken = token.Trim();
+        }
+        catch { _userAccessToken = token.Trim(); }
+    }
+
+    /// <summary>Step 1 of the Canela Android TV QR login: ask the Auth0 device
+    /// endpoint for a code pair. Null on transport/HTTP error.</summary>
+    public async Task<CanelaDeviceCode?> RequestDeviceCodeAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, DeviceCodeUrl)
+            {
+                Content = JsonContent(new { client_id = DeviceClientId, scope = DeviceScope, audience = DeviceAudience }),
+            };
+            req.Headers.Accept.ParseAdd("application/json");
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var r = doc.RootElement;
+            var dc = GetString(r, "device_code");
+            var uc = GetString(r, "user_code");
+            if (string.IsNullOrEmpty(dc) || string.IsNullOrEmpty(uc)) return null;
+            return new CanelaDeviceCode(dc, uc, GetString(r, "verification_uri"), GetString(r, "verification_uri_complete"),
+                GetInt(r, "expires_in") ?? 900, GetInt(r, "interval") ?? 5);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Step 2: poll the token endpoint with the device_code.
+    /// AccessToken non-null = approved; Error "authorization_pending"/"slow_down"
+    /// = keep polling; null result = transport error.</summary>
+    public async Task<CanelaDeviceToken?> PollDeviceTokenAsync(string deviceCode, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, DeviceTokenUrl)
+            {
+                Content = JsonContent(new { client_id = DeviceClientId, grant_type = DeviceGrantType, device_code = deviceCode }),
+            };
+            req.Headers.Accept.ParseAdd("application/json");
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(raw);
+            var r = doc.RootElement;
+            var access = GetString(r, "access_token");
+            return new CanelaDeviceToken(access, GetString(r, "error"), GetString(r, "error_description"), raw);
+        }
+        catch { return null; }
+    }
+
     private static string? GetString(JsonElement e, string name)
     {
         if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v)) return null;

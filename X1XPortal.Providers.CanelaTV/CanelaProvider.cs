@@ -9,7 +9,7 @@ namespace X1XPortalClient.CanelaTV;
 /// device registration → device JWT → content authorize) and hands mpv/VLC
 /// the signed HLS master URL. Series are played through their first episode.
 /// </summary>
-public sealed class CanelaProvider : IPlayableContentProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider
+public sealed class CanelaProvider : IPlayableContentProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider, IAuthConfigurableProvider, IQrLoginProvider
 {
     private CanelaClient _client;
 
@@ -29,6 +29,54 @@ public sealed class CanelaProvider : IPlayableContentProvider, IRecommendedConte
     {
         _client.Dispose();
         _client = new CanelaClient(proxy);
+        if (!string.IsNullOrEmpty(_userToken)) _client.UseUserToken(_userToken);
+    }
+
+    // ── Canela TV account: QR / device-code login (as in the Android TV app) ──
+
+    public ProviderAuthKind AuthKinds => ProviderAuthKind.Token;
+    public string? AuthHint => "Canela TV account — sign in with the QR code from the Canela TV Android TV app (or paste the session token).";
+    private string? _userToken;
+
+    public Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
+    {
+        var token = credentials.Token;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _userToken = null;
+            _client.UseUserToken(null);
+            return Task.FromResult(true);
+        }
+        _userToken = token;
+        _client.UseUserToken(token);
+        return Task.FromResult(true);
+    }
+
+    /// <summary>Starts the Canela TV device-code login: the phone opens the QR /
+    /// verification URL, enters the user code and approves the TV.</summary>
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        var code = await _client.RequestDeviceCodeAsync(ct).ConfigureAwait(false);
+        if (code is null) return null;
+        var payload = string.IsNullOrEmpty(code.VerificationUriComplete)
+            ? code.VerificationUri ?? "" : code.VerificationUriComplete!;
+        return new QrLoginStart(
+            LoginId: code.DeviceCode,
+            Payload: payload,
+            ExpiresAt: DateTimeOffset.UtcNow.AddSeconds(code.ExpiresIn),
+            Instructions: $"Scan the QR code with your phone, or open {code.VerificationUri} and enter the code {code.UserCode}.",
+            DisplayCode: code.UserCode);
+    }
+
+    public async Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct)
+    {
+        var t = await _client.PollDeviceTokenAsync(loginId, ct).ConfigureAwait(false);
+        if (t is null) return QrLoginResult.Pending();
+        if (!string.IsNullOrEmpty(t.AccessToken)) return QrLoginResult.Confirmed(new ProviderCredentials { Token = t.RawJson });
+        var err = t.Error ?? "";
+        if (err is "authorization_pending" or "slow_down") return QrLoginResult.Pending();
+        if (err is "expired_token") return QrLoginResult.Expired(t.ErrorDescription ?? err);
+        return QrLoginResult.Failed(t.ErrorDescription ?? err);
     }
 
     public async Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct)
