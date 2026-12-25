@@ -283,8 +283,18 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
             var title = WebUtility.HtmlDecode(tm.Groups[1].Value).Trim();
             if (title.StartsWith("Prime Video:", StringComparison.OrdinalIgnoreCase))
                 title = title["Prime Video:".Length..].Trim();
+            var ptm = Regex.Match(html, "\"parentTitle\":\"([^\"]+)\"");
+            if (ptm.Success) title = WebUtility.HtmlDecode(ptm.Groups[1].Value);
             var dm = Regex.Match(html, "<meta[^>]+name=\"description\"[^>]+content=\"([^\"]*)\"");
             var desc = dm.Success ? WebUtility.HtmlDecode(dm.Groups[1].Value) : null;
+            string? author = null;
+            var drm = Regex.Match(html, "\"directors\":\\[(.*?)\\]", RegexOptions.Singleline);
+            if (drm.Success)
+            {
+                var names = Regex.Matches(drm.Groups[1].Value, "\"name\":\"([^\"]+)\"")
+                    .Cast<Match>().Select(m => m.Groups[1].Value).Take(3).ToList();
+                if (names.Count > 0) author = string.Join(", ", names);
+            }
             var ym = Regex.Match(html, "aria-label=\"Released (\\d{4})\"");
             long length = 0;
             if (ym.Success && int.TryParse(ym.Groups[1].Value, out var yr))
@@ -293,7 +303,7 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
             }
             return new ProviderContentDetails(
                 Title: title,
-                Author: null,
+                Author: author,
                 LengthSeconds: length,
                 IsLive: false,
                 Description: desc,

@@ -881,3 +881,13 @@ From the extracted DSS config (`services.explore` / `services.content`):
   as `programType · year · rating`. Live: `Moana | movie · 2016 · PG | 1:52`,
   `Moana 2 | movie · 2024 · PG`, `Lego Disney Princess: The Castle Quest | movie · 2023 · TV-G`.
   (Some rows lack a release year → type/rating only.)
+
+## Round 35 — Prime Video detail: parentTitle + directors
+
+* Prime Video detail HTML also embeds JSON: `parentTitle` (Reacher — cleaner than
+  the page `<title>` "Reacher - Season 4"), `directors:[{name…}]`,
+  `actors`, `releaseYear`, `ratingBadge.displayText` ("16+"), `studios`,
+  `subtitles`, `releaseDate`, `seasonNumber`.
+* `PrimeVideoProvider.GetContentAsync` now uses `parentTitle` for Title and sets
+  `Author` to the first up-to-3 director names. Live:
+  `title=Reacher | author=Sam Hill, Gary Fleder | desc=A chance encounter …`.
