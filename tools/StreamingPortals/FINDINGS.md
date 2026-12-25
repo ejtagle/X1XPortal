@@ -793,3 +793,15 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Next: port pathEvaluator (listed in round-25 notes) and/or try the Widevine
   handshake path with a real device; oracle for the 400 body is the server
   reply headers only (empty body).
+
+## Round 27 — Netflix: no Widevine .wvd available on this machine
+
+* Searched Downloads / Desktop / Documents / .dsh / %TEMP%\\apks / G:\\workspace
+  recursively for `*.wvd` → **none found** (a full user-profile scan was too
+  slow and was stopped). No Widevine device file exists to drive the tv_otp
+  Widevine MSL handshake / ESN system id.
+* The RSA (no-CDM) path remains at HTTP 400 even after the nfvdid config + AUI
+  startup + healthcheck bootstrap.
+* Remaining options: port the pre-mint `pathEvaluator` call (big param list,
+  `X-Netflix.Request.Routing` auinqtv) and retry RSA; or obtain a `.wvd` (or
+  reuse the app's native Widevine CDM to mint the MSL Widevine challenge).
