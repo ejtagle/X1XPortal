@@ -963,3 +963,10 @@ From the extracted DSS config (`services.explore` / `services.content`):
   certificate endpoints/paths follow the app source (api.protonvpn.ch) and gist.
 * Next: verify live with a signed-in Proton account; tweak certificate body /
   server choice if needed.
+
+## Round 40 — extended search for a Widevine device file (AppData)
+
+* Checked `%APPDATA%\\X1XPortalClient` (the app's data dir: only cache/ + lists/
+  + settings.json + seed-pool files) recursively for `*.wvd`, `*.pem`, `*.der` → none.
+* `%LOCALAPPDATA%` has no X1XPortal directory. So still no `.wvd` available for
+  the Netflix Widevine MSL handshake.
