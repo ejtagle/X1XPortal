@@ -584,3 +584,25 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Remaining: proper synopsis/qualities for search hits (explore getPage needs
   real page ids), playback (playbackUrls are in the search hit JSON but need
   DRM/licensing investigation).
+
+## Round 18 — Disney+ playback probe: needs a profile (account login)
+
+* Search hit `playbackUrls[0]` =
+  `https://disney.playback.edge.bamgrid.com/media/<mediaId>/scenarios/{scenario}`
+  (templated); `mediaId` e.g. 35c358e8-abe1-48a2-98d0-9cc976473bb3 (Moana).
+* From the slyguy addon (`api.py playback()`), the actual media request is
+  `POST https://disney.playback.edge.bamgrid.com/v7/playback/{scenario}`
+  (config service media/mediaPayload) with headers
+  `accept: application/vnd.media-service+json`, `authorization: Bearer <token>`,
+  `x-dss-feature-filtering: true`; scenario `ctr-regular` (Widevine L3-ish, 720p max)
+  or `ctr-high` (secure CDM). JSON body:
+  `{playbackId: <mediaId>, playback:{attributes:{codecs:{},
+   protocol:"HTTPS", frameRates:[60], assetInsertionStrategy:"SGAI",
+   playbackInitializationContext:"ONLINE", resolution:{max:["1280x720"]}}}}`.
+* Tried with the anonymous device access token + Moana mediaId:
+  **403 `{"errors":[{"code":"parental-controls-restricted",
+  "description":"Profile not present"}]}`** → playback needs a signed-in
+  Disney+ account/profile (the anonymous registerDevice session has no profile).
+* Next: Disney+ account login (MyDisney e-mail/password via SRP or a pasted
+  browser token) → select profile → then the same playback endpoint +
+  Widevine license (reuse the app's CDM plugins / existing Widevine infra).
