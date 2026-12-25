@@ -873,3 +873,11 @@ From the extracted DSS config (`services.explore` / `services.content`):
   (auth=True qr=True)**, proxyscrape, thespeedx, vpnlat.
 * Confirms the csproj VodPlugin / Socks5Plugin copies land in `plugins\vod` /
   `plugins\socks5` and the reflection plugin hosts activate the new plugins.
+
+## Round 34 — Disney+ search hits: year + rating metadata
+
+* Search hit fields: `releases[].releaseYear` (e.g. Moana → 2016) and
+  `ratings[0].value` (e.g. "PG") — now appended to `ProviderSearchHit.ExtraText`
+  as `programType · year · rating`. Live: `Moana | movie · 2016 · PG | 1:52`,
+  `Moana 2 | movie · 2024 · PG`, `Lego Disney Princess: The Castle Quest | movie · 2023 · TV-G`.
+  (Some rows lack a release year → type/rating only.)

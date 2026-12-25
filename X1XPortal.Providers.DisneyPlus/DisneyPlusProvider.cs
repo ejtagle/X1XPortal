@@ -284,6 +284,26 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                                 ? pt.GetString() : null;
                             long ms = 0;
                             if (hit.TryGetProperty("runtimeMillis", out var rm) && rm.TryGetInt64(out var rms)) ms = rms;
+                            string? year = null, rating = null;
+                            if (hit.TryGetProperty("releases", out var rel) && rel.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var r in rel.EnumerateArray())
+                                {
+                                    if (r.TryGetProperty("releaseYear", out var ry) && ry.TryGetInt32(out var y) && y > 1900)
+                                    {
+                                        year = y.ToString();
+                                        break;
+                                    }
+                                }
+                            }
+                            if (hit.TryGetProperty("ratings", out var rats) && rats.ValueKind == JsonValueKind.Array &&
+                                rats.GetArrayLength() > 0 && rats[0].TryGetProperty("value", out var rv) &&
+                                rv.ValueKind == JsonValueKind.String)
+                                rating = rv.GetString();
+                            var extra = kind ?? "";
+                            if (year != null) extra = extra.Length > 0 ? extra + " · " + year : year;
+                            if (!string.IsNullOrEmpty(rating)) extra = extra.Length > 0 ? extra + " · " + rating : rating;
+                            if (extra.Length == 0) extra = kind ?? "";
                             string? poster = null;
                             if (hit.TryGetProperty("image", out var img) &&
                                 img.TryGetProperty("tile", out var tile) && tile.ValueKind == JsonValueKind.Object)
@@ -304,7 +324,7 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                                 ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
                                 ItemId: "entity-" + id, Title: title, Subtitle: null,
                                 DurationText: ms > 0 ? TimeSpan.FromMilliseconds(ms).ToString(@"h\:mm") : null,
-                                ExtraText: kind, ThumbnailUrl: poster));
+                                ExtraText: extra, ThumbnailUrl: poster));
                             lock (_searchHits) _searchHits["entity-" + id] = (title, ms);
                         }
                     }
