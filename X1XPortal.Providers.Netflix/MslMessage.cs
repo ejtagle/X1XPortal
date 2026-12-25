@@ -15,7 +15,7 @@ namespace X1XPortalClient.Netflix;
 /// </summary>
 public static class MslMessage
 {
-    public static string GenerateHeaderData(int messageId, string sender, bool isHandshake,
+    public static string GenerateHeaderData(long messageId, string sender, bool isHandshake,
         object? userauthdata = null, object? keyrequestdata = null)
     {
         var header = new Dictionary<string, object?>
@@ -42,7 +42,7 @@ public static class MslMessage
     /// <summary>Build a full MSL message (header + GZIP payload + end-of-message chunks).
     /// Mirrors base.create_message(): headerdata = base64(encrypt(headerJson)),
     /// signature = HMAC-SHA256(headerjson string), mastertoken embedded as JSON.</summary>
-    public static string CreateMessage(int messageId, string sender, byte[] encryptionKey, byte[] signingKey,
+    public static string CreateMessage(long messageId, string sender, byte[] encryptionKey, byte[] signingKey,
         string masterTokenJson, int masterTokenSequence, object applicationData)
     {
         var headerPlain = GenerateHeaderData(messageId, sender, false);

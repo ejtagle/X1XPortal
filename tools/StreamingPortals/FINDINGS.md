@@ -708,3 +708,32 @@ From the extracted DSS config (`services.explore` / `services.content`):
   outer header has headerdata + mastertoken ✔
 * Next: handshake (master token + Widevine/RSA key exchange), msl/tv.py
   (build_request_headers, manifest defaults), then CLCS + tv_otp flow.
+
+## Round 24 — MSL TV RSA handshake ported (live: HTTP 400)
+
+* Ported msl/tv.py `handshake()` RSA (no-CDM) path → `MslTvHandshake.cs`:
+  - constants: handshake endpoint
+    `https://nrdp25.prod.ftl.netflix.com/nq/nrdjs/pbo_tokens/%5E1.0.0/router`,
+    UA Netflix/2025.2.3.0 (DEVTYPE=NFANDROID2-PRV-NVIDIASHIELDANDROIDTV2019 …),
+    device model `NVIDIA_SHIELD%20Android%20TV`, default TV request headers
+    (`build_request_headers` incl. x-netflix.client.nrdjs.version v3.12.55,
+    netjs 3.0.5, x-netflix.client.ftl.esn, X-Netflix.Client.Request.Name …).
+  - `RsaHandshakeAsync`: RSA 2048 → publickey base64(DER SPKI) →
+    keyrequestdata {scheme:"ASYMMETRIC_WRAPPED", keydata:{keypairid:"rsaKeypairId",
+    mechanism:"JWK_RSA", publickey}}; headerdata = base64(generate_msg_header
+    handshake JSON); entityauthdata {scheme:"NONE", authdata:{identity: sender}};
+    payload {messageid,data:"",sequencenumber:1,endofmsg:true}; signature "".
+  - response: parse concatenated JSON → headerdata b64 → keyresponsedata.keydata
+    → RSA-OAEP(SHA-1) decrypt encryptionkey/hmackey → JSON {"k": base64url} →
+    AES / HMAC keys; mastertoken = keyresponsedata.mastertoken (seq from
+    tokendata.sequencenumber).
+  - MslMessage.GenerateHeaderData/CreateMessage now take `long messageId` (2^52 range).
+* **Live attempt**: ESN generated like tv_otp.py
+  `NFANDROID2-PRV-NVIDIASHIELDANDROIDTV2019-NVIDISHIELD=ANDROID=TV-<sid>-<64 alnum>`
+  with a random sid → handshake **HTTP 400 (empty body)**, response sets an
+  `nfvdid` cookie. Retried with cookie-enabled handler (nfvdid from first
+  response) → still 400. tv_otp derives `_sid` from the Widevine device
+  `system_id` (ESN = …-{_sid}-{suffix}); a random sid is likely rejected →
+  need a real `.wvd` (or the Widevine handshake path).
+* Next: use an actual Widevine device / WVD for the ESN + Widevine key exchange
+  (cdmkeyresponse path) or investigate the nfvdid/appboot pre-step.
