@@ -606,3 +606,31 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Next: Disney+ account login (MyDisney e-mail/password via SRP or a pasted
   browser token) → select profile → then the same playback endpoint +
   Widevine license (reuse the app's CDM plugins / existing Widevine infra).
+
+## Round 19 — Netflix TV pairing login is MSL/CLCS (no plain REST)
+
+* Public info: Netflix's current TV sign-in is an 8-digit pairing code shown on
+  the TV, entered at `https://www.netflix.com/tv2` (also QR). It is NOT a plain
+  device-code API: the TV talks Netflix **MSL (Message Security Layer)** over
+  CLCS GraphQL, after a key exchange (TV identity; Widevine `.wvd` in practice).
+* Reference toolkit: github Lealdream/MSL (README read) — `modules/msl/*` and
+  `platforms/tv_otp.py`. Flow `tv_otp`:
+  1. get `nfvdid` from the Android TV config endpoint; bootstrap AUI + pre-login
+     pathEvaluator; Widevine key exchange with provided `.wvd` → mintCookies
+  2. `clcsLegacyMoneyballInitiateSession`
+  3. navigate to `webSignIn` mode → extract an **8-digit TV code** (rDV) and
+     show it; user enters code at netflix.com/tv2
+  4. poll `https://www.netflix.com/tv2` every 5 s until activated
+  5. send `continueAction` to complete sign-in
+  6. output: NetflixId / SecureNetflixId / gsid cookies + useridtoken
+  (`output/tv_otp/netflix_cookies_<sid>.json`, `useridtoken_<sid>.json`)
+  Other platform variants in that repo: android (Widevine L3 login via CLCS
+  CLCSScreenUpdate), android_rsa (RSA/ASYMMETRIC_WRAPPED, no WVD), iOS, web,
+  mgk (Model Group Key).
+* Our repo already has Widevine CDM plugins (`X1XPortal.Cdms.WidevineForged` etc.)
+  → the `.wvd`/key exchange side could reuse them; an MSL client (message
+  encryption/HMAC, key request/response, user-auth message) would need to be
+  ported to C# (a sizeable next project).
+* Added **`X1XPortal.Providers.Netflix` scaffold** (id `netflix`) implementing
+  IPlayableContentProvider/IRecommendedContentProvider/IRegionalProvider/
+  IProxyConfigurableProvider with empty methods (builds + copied as VodPlugin).

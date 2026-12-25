@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.Netflix</AssemblyName>
+    <RootNamespace>X1XPortalClient.Netflix</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Netflix (Android TV ninja) provider plugin for X1X Portal Client — placeholder scaffold (MSL/CLCS TV pairing login and catalogue next).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>
