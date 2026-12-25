@@ -368,3 +368,33 @@ payload, then find how the TV polls that login (DSS EventEdge
 * `GET https://www.primevideo.com/gp/video/api/getDetailPage?titleID=…&isElcano=1&sections=Atf,Btf`
   anonymously → HTTP 400 HTML (6.6 KB), so the JSON detail API needs the
   session/cookies/token. The HTML detail scraper remains the anonymous path.
+
+## Round 10 — Disney+ public web catalog (first provider slice)
+
+* `https://www.disneyplus.com/` returns a 2.45 MB Next.js page with
+  `<script id="__NEXT_DATA__">` → `props.pageProps.stitchDocument`
+  (~1 MB). `_type` counts: cnbl-asset 847, Image 180, SliderItem 64,
+  TopRankedCard 20, ImageCard 16, GridItem 48, Slider 9 …
+* Title cards have `title` + `url` (`/browse/entity-<uuid>`):
+  - `TopRankedCard` (Top 10 rows) e.g. "Percy Jackson and the Olympians",
+    "Clint Eastwood: The Last Cowboy".
+  - `ImageCard` inside sliders "Newly Added" etc; brand tiles are
+    `/browse/page-<uuid>` (filtered out by requiring `/browse/entity-`).
+  - images are `imageVariants.defaultImage` with `ripcutId` (source is ""; the
+    ripcut CDN URL still needs to be constructed).
+* `https://www.disneyplus.com/search?q=…` (and locale/prefix/trailing-slash
+  variants) → **404** (11 KB page) — the public web search is login-gated.
+* New plugin **`X1XPortal.Providers.DisneyPlus`** (`DisneyPlusProvider`, id
+  `disneyplus`, IPlayableContentProvider / IRecommendedContentProvider /
+  IRegionalProvider / IProxyConfigurableProvider):
+  - `GetRecommendedAsync` fetches the homepage, parses __NEXT_DATA__ and walks
+    `stitchDocument` for `{title, url:"/browse/entity-…"}` → **live: 29 hits**
+    (Disney Parks Magical Christmas Day Parade, Clint Eastwood: The Last Cowboy,
+    The Polar Express, Jumanji: The Next Level, …).
+  - `SearchAsync` is only a title filter over those homepage cards (weak
+    placeholder; "moana" → 0 because not on the holiday homepage).
+  - `GetContentAsync`/`StartPlaybackAsync` still null.
+  - No QR login: this Disney+ build signs in with MyDisney e-mail/password (see
+    earlier rounds) — there is no TV QR sign-in in the APK.
+* Next: fetch `/browse/entity-<uuid>` Next.js pages to scrape title/synopsis
+  (2.2 MB page, 200 OK), then look at the DSS GraphQL catalog/search APIs.

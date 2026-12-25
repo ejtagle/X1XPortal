@@ -101,6 +101,10 @@
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <Private>false</Private>
     </ProjectReference>
+    <ProjectReference Include="X1XPortal.Providers.DisneyPlus\X1XPortal.Providers.DisneyPlus.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
     <ProjectReference Include="X1XPortal.Providers.MercadoPlay\X1XPortal.Providers.MercadoPlay.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <Private>false</Private>
@@ -159,6 +163,7 @@
     <Compile Remove="X1XPortal.Providers.CineAr\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.CanelaTV\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.PrimeVideo\**\*.cs" />
+    <Compile Remove="X1XPortal.Providers.DisneyPlus\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.MercadoPlay\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.Flow\**\*.cs" />
     <Compile Remove="X1XPortal.Providers.Portal\**\*.cs" />
@@ -178,6 +183,7 @@
     <None Remove="X1XPortal.Providers.CineAr\**" />
     <None Remove="X1XPortal.Providers.CanelaTV\**" />
     <None Remove="X1XPortal.Providers.PrimeVideo\**" />
+    <None Remove="X1XPortal.Providers.DisneyPlus\**" />
     <None Remove="X1XPortal.Providers.MercadoPlay\**" />
     <None Remove="X1XPortal.Providers.Flow\**" />
     <None Remove="X1XPortal.Providers.Portal\**" />
@@ -197,6 +203,7 @@
     <EmbeddedResource Remove="X1XPortal.Providers.CineAr\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.CanelaTV\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.PrimeVideo\**\*" />
+    <EmbeddedResource Remove="X1XPortal.Providers.DisneyPlus\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.MercadoPlay\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.Flow\**\*" />
     <EmbeddedResource Remove="X1XPortal.Providers.Portal\**\*" />
@@ -226,6 +233,7 @@
       <VodPlugin Include="X1XPortal.Providers.CineAr\bin\$(Configuration)\net8.0\X1XPortal.Providers.CineAr.dll" />
       <VodPlugin Include="X1XPortal.Providers.CanelaTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.CanelaTV.dll" />
       <VodPlugin Include="X1XPortal.Providers.PrimeVideo\bin\$(Configuration)\net8.0\X1XPortal.Providers.PrimeVideo.dll" />
+      <VodPlugin Include="X1XPortal.Providers.DisneyPlus\bin\$(Configuration)\net8.0\X1XPortal.Providers.DisneyPlus.dll" />
       <VodPlugin Include="X1XPortal.Providers.MercadoPlay\bin\$(Configuration)\net8.0\X1XPortal.Providers.MercadoPlay.dll" />
       <VodPlugin Include="X1XPortal.Providers.Flow\bin\$(Configuration)\net8.0\X1XPortal.Providers.Flow.dll" />
       <VodPlugin Include="X1XPortal.Providers.Portal\bin\$(Configuration)\net8.0\X1XPortal.Providers.Portal.dll" />

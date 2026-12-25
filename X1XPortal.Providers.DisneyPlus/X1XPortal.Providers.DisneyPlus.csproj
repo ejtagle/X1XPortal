@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.DisneyPlus</AssemblyName>
+    <RootNamespace>X1XPortalClient.DisneyPlus</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Disney+ provider plugin for X1X Portal Client — homepage (Next.js __NEXT_DATA__) catalog cards, first slice.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>
