@@ -71,7 +71,7 @@ public static class MercadoPlayDashCdm
     {
         // 1. CDM module must be installed.
         if (WidevineCdmHost.TryCreate(out _) is not { } cdm) { Log?.Invoke("ResolveAsync: no CDM"); return null; }
-        Log?.Invoke($"ResolveAsync: CDM created ({(cdm is ChromeWidevineCdm cc ? cc.CdmVersion : "?")})");
+        Log?.Invoke($"ResolveAsync: CDM created ({(cdm is IWidevineCdmInfo ci ? ci.DisplayName : "?")})");
         if (Environment.GetEnvironmentVariable("X1X_CDM_WARMUP_MS") is { } warm && int.TryParse(warm, out var warmMs) && warmMs > 0)
         {
             Log?.Invoke($"ResolveAsync: VMP warm-up delay {warmMs} ms");
@@ -172,12 +172,7 @@ public static class MercadoPlayDashCdm
             // KID actually has a usable key in this license.
             if (tracks.Count > 1)
             {
-                IReadOnlyList<byte[]>? usable = cdm switch
-                {
-                    ChromeWidevineCdm c => c.UsableKeyIds,
-                    ForgedWidevineCdm f => f.UsableKeyIds,
-                    _ => null,
-                };
+                IReadOnlyList<byte[]>? usable = (cdm as IWidevineKeyInventory)?.UsableKeyIds;
                 if (usable is { Count: > 0 })
                 {
                     bool HasKey(MercadoPlayDashCdm.TrackPlan t) =>

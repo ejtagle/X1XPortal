@@ -6,171 +6,95 @@ using System.Text.RegularExpressions;
 namespace X1XPortalClient.Abstractions;
 
 /// <summary>
-/// Discovers and dynamically loads the optional Widevine CDM. Two sources are
-/// supported, tried in order:
+/// Discovers and loads the CDM plugins from <c>plugins\cdm\*.dll</c> (one
+/// plugin per CDM implementation).  A CDM plugin is an assembly exporting a
+/// public class that implements <see cref="IWidevineCdm"/> and has a public
+/// parameterless constructor; it is loaded into its own
+/// <see cref="AssemblyLoadContext"/> (the contract assembly is unified with
+/// the host's).  Plugins are tried in file-name order; a missing or broken
+/// plugin is skipped, never fatal.
 ///
-///   1. A managed module assembly named <c>widevine.dll</c> that exports a
-///      public class implementing <see cref="IWidevineCdm"/> with a public
-///      parameterless constructor. Lookup order (beside the executable):
-///        a. <c>plugins\widevine\widevine.dll</c>
-///        b. <c>plugins\widevine.dll</c>
-///        c. <c>widevine.dll</c>
-///
-///   2. Google's native <c>widevinecdm.dll</c>, auto-discovered from an
-///      installed Google Chrome (or Microsoft Edge) — the same DLL Chrome
-///      loads for its own EME playback. Each playback session gets a fresh
-///      <see cref="ChromeWidevineCdm"/> instance.
-///
-/// The managed module is loaded into its own <see cref="AssemblyLoadContext"/>;
-/// the contract assembly is unified with the host's, so the loaded type
-/// implements the very <see cref="IWidevineCdm"/> the app was compiled against.
-/// A missing or broken module is never fatal: <see cref="TryCreate"/> returns
-/// null and the app falls back to clear playback.
+/// The browser-native CDM discovery helpers below (<see cref="FindChromeCdm"/>,
+/// <see cref="BrowserHostFiles"/>, <see cref="VerifyHost"/>) remain here
+/// because CDM plugins use them to locate Google Chrome's widevinecdm.dll and
+/// its VMP host files.
 /// </summary>
 public static class WidevineCdmHost
 {
-    public const string ModuleFileName = "widevine.dll";
     public const string ChromeCdmFileName = "widevinecdm.dll";
 
-    private static readonly object Gate = new();
-    private static readonly Dictionary<string, ModuleLoad> Loads = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Optional trace hook for VerifyHost / host-file discovery.</summary>
+    public static Action<string>? Log;
 
-    /// <summary>Candidate managed-module paths, in lookup order.</summary>
-    public static IReadOnlyList<string> CandidatePaths(string? pluginsDirectory = null)
+    /// <summary>The CDM plugin DLLs (plugins\cdm\*.dll), in load order.</summary>
+    public static IReadOnlyList<string> CdmPluginPaths(string? pluginsDirectory = null)
     {
-        var plugins = pluginsDirectory ?? Path.Combine(AppContext.BaseDirectory, "plugins");
-        return new[]
-        {
-            Path.Combine(plugins, "widevine", ModuleFileName),
-            Path.Combine(plugins, ModuleFileName),
-            Path.Combine(AppContext.BaseDirectory, ModuleFileName),
-        };
+        var dir = pluginsDirectory ?? PluginPaths.Cdm;
+        if (!Directory.Exists(dir)) return Array.Empty<string>();
+        return Directory.GetFiles(dir, "*.dll", SearchOption.TopDirectoryOnly)
+                        .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
     }
 
-    /// <summary>True when a Widevine CDM is available (managed module or a
-    /// discoverable browser native CDM).</summary>
-    public static bool IsAvailable(string? pluginsDirectory = null)
-        => FindManaged(pluginsDirectory) is not null || FindChromeCdm() is not null;
+    /// <summary>True when at least one CDM plugin DLL is present.</summary>
+    public static bool IsAvailable(string? pluginsDirectory = null) => CdmPluginPaths(pluginsDirectory).Count > 0;
 
     /// <summary>Creates a new CDM instance for one playback session. Returns
-    /// null when no CDM is available; <paramref name="error"/> says why.</summary>
+    /// null when no CDM plugin could be created; <paramref name="error"/> says why.</summary>
     public static IWidevineCdm? TryCreate(out string? error) => TryCreate(null, out error);
 
-    /// <summary>Creates a new CDM instance from the managed module found in
-    /// <paramref name="pluginsDirectory"/> (default: plugins\ beside the exe),
-    /// or from an auto-discovered browser native CDM.</summary>
+    /// <summary>Tries every CDM plugin in <paramref name="pluginsDirectory"/>
+    /// (default: plugins\cdm beside the exe) until one produces an instance.</summary>
     public static IWidevineCdm? TryCreate(string? pluginsDirectory, out string? error)
     {
-        string? err = null;
-        // 1. Managed module first (user-supplied widevine.dll wins if present).
-        var module = FindManaged(pluginsDirectory);
-        if (module is not null && module.Implementation is { } implementation)
+        var paths = CdmPluginPaths(pluginsDirectory);
+        if (paths.Count == 0)
+        {
+            error = $"no CDM plugin found — put a CDM plugin DLL (e.g. X1XPortal.Cdms.WidevineForged.dll) into {Path.Combine(AppContext.BaseDirectory, "plugins", "cdm")}";
+            return null;
+        }
+
+        var errors = new List<string>();
+        foreach (var path in paths)
         {
             try
             {
-                if (Activator.CreateInstance(implementation) is IWidevineCdm cdm)
+                var ctx = new PluginLoadContext(path);
+                var assembly = ctx.LoadFromAssemblyPath(Path.GetFullPath(path));
+                foreach (var type in assembly.GetExportedTypes())
                 {
-                    error = null;
-                    return cdm;
+                    if (type.IsAbstract || type.IsInterface || type.IsGenericTypeDefinition) continue;
+                    if (!typeof(IWidevineCdm).IsAssignableFrom(type)) continue;
+                    if (type.GetConstructor(Type.EmptyTypes) is null) continue;
+                    try
+                    {
+                        if (Activator.CreateInstance(type) is IWidevineCdm cdm)
+                        {
+                            error = null;
+                            return cdm;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        errors.Add($"{Path.GetFileName(path)} ({type.Name}): {ex.GetBaseException().Message}");
+                    }
                 }
-                err = $"{Path.GetFileName(module.Path)}: implementation could not be created";
             }
             catch (Exception ex)
             {
-                err = $"{Path.GetFileName(module.Path)}: {ex.GetBaseException().Message}";
+                errors.Add($"{Path.GetFileName(path)}: {ex.GetBaseException().Message}");
             }
         }
 
-        // 2. Browser native CDM (Chrome / Edge widevinecdm.dll).
-        var chromeCdm = FindChromeCdm();
-        if (chromeCdm is not null)
-        {
-            // 2a. Forged VMP host (native x1xwvforge.dll): the CDM runs in a
-            //     forged environment (chrome.exe image mapped in-process, code-cave
-            //     trampolines, PEB image fields -> chrome.exe, fake GetHandleVerifier)
-            //     so the licence carries field 10 = 5 (verified host).
-            //     Falls back to the plain managed host when the DLL is missing.
-            try
-            {
-                var forged = new ForgedWidevineCdm(chromeCdm);
-                error = null;
-                return forged;
-            }
-            catch (Exception ex)
-            {
-                err = $"forged widevine host: {ex.GetBaseException().Message}";
-            }
-
-            try
-            {
-                var cdm = new ChromeWidevineCdm(chromeCdm);
-                error = null;
-                return cdm;
-            }
-            catch (Exception ex)
-            {
-                err = $"widevinecdm.dll: {ex.GetBaseException().Message}";
-            }
-        }
-
-        error = err ?? $"{ModuleFileName} not found — no Widevine CDM is installed";
+        error = errors.Count > 0 ? string.Join("; ", errors) : "no IWidevineCdm implementation found in plugins\\cdm";
         return null;
     }
 
-    private static ModuleLoad? FindManaged(string? pluginsDirectory)
-    {
-        foreach (var path in CandidatePaths(pluginsDirectory))
-        {
-            if (!File.Exists(path)) continue;
-            var load = LoadOnce(path);
-            if (load.Implementation is not null) return load;
-        }
-        return null;
-    }
-
-    private static ModuleLoad LoadOnce(string path)
-    {
-        lock (Gate)
-        {
-            if (Loads.TryGetValue(path, out var cached)) return cached;
-            var load = LoadModule(path);
-            Loads[path] = load;
-            return load;
-        }
-    }
-
-    private static ModuleLoad LoadModule(string path)
-    {
-        try
-        {
-            var ctx = new ModuleLoadContext(path);
-            var assembly = ctx.LoadFromAssemblyPath(Path.GetFullPath(path));
-            foreach (var type in assembly.GetExportedTypes())
-            {
-                if (type.IsAbstract || type.IsInterface || type.IsGenericTypeDefinition) continue;
-                if (!typeof(IWidevineCdm).IsAssignableFrom(type)) continue;
-                if (type.GetConstructor(Type.EmptyTypes) is null) continue;
-                return new ModuleLoad(path, type);
-            }
-            return new ModuleLoad(path, null);
-        }
-        catch
-        {
-            // broken or incompatible module — treat as not installed
-            return new ModuleLoad(path, null);
-        }
-    }
-
-    private sealed record ModuleLoad(string Path, Type? Implementation);
-
-    /// <summary>Isolated load context: contract assemblies resolve from the
-    /// host's default context (type unification), everything else from the
-    /// module's own directory.</summary>
-    private sealed class ModuleLoadContext : AssemblyLoadContext
+    private sealed class PluginLoadContext : AssemblyLoadContext
     {
         private readonly AssemblyDependencyResolver _resolver;
 
-        public ModuleLoadContext(string modulePath) : base(isCollectible: false)
+        public PluginLoadContext(string modulePath) : base(isCollectible: false)
             => _resolver = new AssemblyDependencyResolver(Path.GetFullPath(modulePath));
 
         protected override Assembly? Load(AssemblyName name)
@@ -339,13 +263,13 @@ public static class WidevineCdmHost
         var verifyPtr = GetProcAddress(cdmModule, "VerifyCdmHost_0");
         if (verifyPtr == IntPtr.Zero)
         {
-            ChromeWidevineCdm.Log?.Invoke("  [verify] VerifyCdmHost_0 not exported");
+            Log?.Invoke("  [verify] VerifyCdmHost_0 not exported");
             return false;
         }
         var verify = Marshal.GetDelegateForFunctionPointer(verifyPtr, typeof(VerifyCdmHostFunc)) as VerifyCdmHostFunc;
         if (verify is null)
         {
-            ChromeWidevineCdm.Log?.Invoke("  [verify] VerifyCdmHost_0 delegate cast failed");
+            Log?.Invoke("  [verify] VerifyCdmHost_0 delegate cast failed");
             return false;
         }
 
@@ -354,13 +278,13 @@ public static class WidevineCdmHost
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
-                ChromeWidevineCdm.Log?.Invoke($"  [verify] file missing: {path ?? "(null)"}");
+                Log?.Invoke($"  [verify] file missing: {path ?? "(null)"}");
                 return;
             }
             var h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, IntPtr.Zero);
             if (h == IntPtr.Zero || h == new IntPtr(-1))
             {
-                ChromeWidevineCdm.Log?.Invoke($"  [verify] CreateFileW failed for {path}: error {Marshal.GetLastWin32Error()}");
+                Log?.Invoke($"  [verify] CreateFileW failed for {path}: error {Marshal.GetLastWin32Error()}");
                 return;
             }
             if (string.IsNullOrEmpty(sigPath) && File.Exists(path + ".sig")) sigPath = path + ".sig";
@@ -369,10 +293,10 @@ public static class WidevineCdmHost
             {
                 sigH = CreateFileW(sigPath, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, IntPtr.Zero);
                 if (sigH == IntPtr.Zero || sigH == new IntPtr(-1))
-                    ChromeWidevineCdm.Log?.Invoke($"  [verify] sig CreateFileW failed for {sigPath}: error {Marshal.GetLastWin32Error()}");
+                    Log?.Invoke($"  [verify] sig CreateFileW failed for {sigPath}: error {Marshal.GetLastWin32Error()}");
             }
             files.Add(new CdmHostFile { FilePath = NativeStrings.ToUtf16(path), File = h, SigFile = sigH });
-            ChromeWidevineCdm.Log?.Invoke($"  [verify] added: {path} (handle={h}, sig={sigPath ?? "(null)"}, sighandle={sigH})");
+            Log?.Invoke($"  [verify] added: {path} (handle={h}, sig={sigPath ?? "(null)"}, sighandle={sigH})");
         }
 
         AddFile(browserExe, browserExeSig);
@@ -380,7 +304,7 @@ public static class WidevineCdmHost
         AddFile(cdmPath, null);
         if (files.Count == 0)
         {
-            ChromeWidevineCdm.Log?.Invoke("  [verify] no files added");
+            Log?.Invoke("  [verify] no files added");
             return false;
         }
 
@@ -389,9 +313,9 @@ public static class WidevineCdmHost
         for (var i = 0; i < files.Count; i++)
             Marshal.StructureToPtr(files[i], arr + i * size, false);
 
-        ChromeWidevineCdm.Log?.Invoke($"  [verify] calling VerifyCdmHost_0 with {files.Count} files");
+        Log?.Invoke($"  [verify] calling VerifyCdmHost_0 with {files.Count} files");
         var result = verify(arr, (uint)files.Count);
-        ChromeWidevineCdm.Log?.Invoke($"  [verify] VerifyCdmHost_0 returned {result}");
+        Log?.Invoke($"  [verify] VerifyCdmHost_0 returned {result}");
 
         // Do NOT close the file handles ourselves: VerifyCdmHost_0 takes ownership
         // of the HostFile array and closes the handles itself (asynchronously when

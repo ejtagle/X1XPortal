@@ -20,7 +20,7 @@ public static class PortalHost
                                         PortalProfile profile, ProxyConfig? proxy = null,
                                         string? pluginsDir = null)
     {
-        var dir = pluginsDir ?? Path.Combine(AppContext.BaseDirectory, "plugins");
+        var dir = pluginsDir ?? PluginPaths.Vod;
         var dll = Path.Combine(dir, "X1XPortal.Providers.Portal.dll");
         if (!File.Exists(dll))
             throw new FileNotFoundException("Portal backend plugin not found — copy X1XPortal.Providers.Portal.dll into plugins\\.", dll);

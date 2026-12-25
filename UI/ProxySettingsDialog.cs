@@ -165,7 +165,7 @@ public sealed class ProxySettingsDialog : Form
         {
             if (_socks is null)
             {
-                MessageBox.Show(this, "No SOCKS5 list provider plugin is loaded. Drop X1XPortal.Providers.Socks5.dll into the plugins folder and restart.",
+                MessageBox.Show(this, "No SOCKS5 list provider plugin is loaded. Drop a SOCKS5 provider plugin DLL (e.g. X1XPortal.Socks5Providers.Geonode.dll) into plugins\\socks5 and restart.",
                     "Network / proxies", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return new List<Socks5Server>();
             }

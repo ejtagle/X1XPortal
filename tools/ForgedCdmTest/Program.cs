@@ -1,10 +1,11 @@
-// ForgedCdmTest — drives the native x1xwvforge.dll Widevine host through the
-// managed IWidevineCdm contract and checks the licence's field 10.
+// ForgedCdmTest — drives the forged CDM plugin (plugins\cdm\X1XPortal.Cdms.WidevineForged.dll
+// + native x1xwvforge.dll) through the managed IWidevineCdm contract and checks
+// the licence's field 10.
 //
 //   dotnet run --project tools\ForgedCdmTest -c Release
 //
-// Flow: WidevineCdmHost.TryCreate() -> ForgedWidevineCdm
-//       Challenge(tears PSSH) -> POST proxy.widevine.com/proxy -> Update -> ...
+// Flow: WidevineCdmHost.TryCreate() -> CDM plugin -> Challenge(tears PSSH)
+//       -> POST proxy.widevine.com/proxy -> Update -> ...
 //       parse License.platform_verification_status (field 10) from the licence.
 // Expect: field 10 = 5 (PLATFORM_SECURE_STORAGE_SOFTWARE_VERIFIED).
 
@@ -21,19 +22,20 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
 
-        // --- 1. The integrated discovery path must yield the forged host ---
+        // --- 1. The integrated discovery path must yield the forged CDM plugin ---
         var cdm = WidevineCdmHost.TryCreate(out var error);
         Console.WriteLine($"WidevineCdmHost.TryCreate -> {cdm?.GetType().Name ?? "(null)"}  error={error}");
-        if (cdm is not ForgedWidevineCdm forged)
+        if (cdm is null || !string.Equals(cdm.GetType().Name, "ForgedWidevineCdm", StringComparison.Ordinal))
         {
-            Console.WriteLine("FAIL: TryCreate did not return ForgedWidevineCdm");
+            Console.WriteLine("FAIL: TryCreate did not return the forged CDM plugin (ForgedWidevineCdm)");
             return 1;
         }
 
-        using var _ = forged;
+        using var _ = cdm;
+        var inventory = cdm as IWidevineKeyInventory;
         var pssh = Convert.FromBase64String(TearsPsshB64);
 
-        var challenge = forged.Challenge(pssh);
+        var challenge = cdm.Challenge(pssh);
         Console.WriteLine($"Challenge -> {challenge.Length} bytes (head {Convert.ToHexString(challenge.AsSpan(0, Math.Min(8, challenge.Length)))})");
 
         using var http = new HttpClient();
@@ -51,10 +53,11 @@ internal static class Program
             var path = Path.Combine(Path.GetTempPath(), $"forged_cdm_licence_{round}.bin");
             File.WriteAllBytes(path, body);
 
-            var next = forged.Update(body);
+            var next = cdm.Update(body);
+            var kids = inventory?.UsableKeyIds.Count ?? 0;
             Console.WriteLine(next is null
-                ? $"Update(round {round}) -> null (done), KeyCount={forged.KeyCount}, UsableKeyIds={forged.UsableKeyIds.Count}"
-                : $"Update(round {round}) -> next challenge {next.Length} bytes, KeyCount={forged.KeyCount}");
+                ? $"Update(round {round}) -> null (done), UsableKeyIds={kids}"
+                : $"Update(round {round}) -> next challenge {next.Length} bytes, UsableKeyIds={kids}");
             if (next is null) break;
             challenge = next;
         }
@@ -67,17 +70,19 @@ internal static class Program
 
         var field10 = FindField10(lastLicence);
         Console.WriteLine($"Licence platform_verification_status (field 10) = {(field10.HasValue ? field10.Value.ToString() : "(absent)")}");
-        Console.WriteLine($"Usable KIDs: {string.Join(", ", forged.UsableKeyIds.Select(k => Convert.ToHexString(k)))}");
+
+        var usableKids = inventory?.UsableKeyIds ?? Array.Empty<byte[]>();
+        Console.WriteLine($"Usable KIDs: {string.Join(", ", usableKids.Select(k => Convert.ToHexString(k)))}");
 
         // Decrypt with a KID that the licence declared usable: the CDM must
         // return success and a buffer of the same length.
-        if (forged.UsableKeyIds.Count > 0)
+        if (usableKids.Count > 0)
         {
             var sample = new byte[64];
             new Random(2).NextBytes(sample);
             var iv = new byte[16];
-            var kid = forged.UsableKeyIds[0];
-            var clear = forged.Decrypt(sample, kid, iv, new[] { new CencSubsample(0, sample.Length) });
+            var kid = usableKids[0];
+            var clear = cdm.Decrypt(sample, kid, iv, new[] { new CencSubsample(0, sample.Length) });
             Console.WriteLine($"Decrypt(usable KID {Convert.ToHexString(kid)}) -> {clear.Length} bytes (changed={!clear.AsSpan().SequenceEqual(sample)})");
         }
 
@@ -90,7 +95,7 @@ internal static class Program
             new Random(1).NextBytes(sample);
             var kid = new byte[16];
             var iv = new byte[16];
-            var clear = forged.Decrypt(sample, kid, iv, new[] { new CencSubsample(0, sample.Length) });
+            var clear = cdm.Decrypt(sample, kid, iv, new[] { new CencSubsample(0, sample.Length) });
             Console.WriteLine($"Decrypt(random KID) -> {clear.Length} bytes");
         }
         catch (WidevineCdmException ex)

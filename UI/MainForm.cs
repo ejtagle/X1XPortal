@@ -522,14 +522,14 @@ public sealed partial class MainForm : Form
                 return;
                 }
             using var cdm = WidevineCdmHost.TryCreate(out var error);
-            if (cdm is ChromeWidevineCdm chrome)
+            if (cdm is IWidevineCdmInfo cdmInfo)
             {
-                _lblCdm.Text = $"Widevine: Chrome CDM {chrome.CdmVersion}";
+                _lblCdm.Text = $"Widevine: {cdmInfo.DisplayName}";
                 _lblCdm.ForeColor = SystemColors.HotTrack;
             }
             else if (cdm is not null)
             {
-                _lblCdm.Text = "Widevine: managed module";
+                _lblCdm.Text = "Widevine: CDM plugin";
                 _lblCdm.ForeColor = SystemColors.HotTrack;
             }
             else
@@ -551,14 +551,18 @@ public sealed partial class MainForm : Form
     {
         var native = WidevineCdmHost.FindChromeCdm();
         var (exe, dll, exeSig, dllSig) = WidevineCdmHost.BrowserHostFiles();
-        var plugins = Path.Combine(AppContext.BaseDirectory, "plugins");
-        var managed = WidevineCdmHost.CandidatePaths().FirstOrDefault(File.Exists);
+        var cdmPlugins = WidevineCdmHost.CdmPluginPaths();
 
         var lines = new List<string>
         {
             "Widevine CDM status",
             "",
-            $"Managed module (plugins\\widevine.dll): {(managed ?? "not installed")}",
+            "CDM plugins (plugins\\cdm):",
+        };
+        if (cdmPlugins.Count == 0) lines.Add("  (none)");
+        else foreach (var p in cdmPlugins) lines.Add("  " + Path.GetFileName(p));
+        lines.AddRange(new[]
+        {
             "",
             "Browser native CDM (widevinecdm.dll):",
             $"  path:   {native ?? "not found"}",
@@ -569,8 +573,8 @@ public sealed partial class MainForm : Form
             "",
             WidevineCdmHost.IsAvailable()
                 ? "DRM playback is available — DASH streams decrypt through this CDM."
-                : "No CDM found. Install Google Chrome or Microsoft Edge, or drop a managed widevine.dll into plugins\\.",
-        };
+                : "No CDM plugin found. Put a CDM plugin DLL into plugins\\cdm\\.",
+        });
 
         MessageBox.Show(this, string.Join(Environment.NewLine, lines), "Widevine CDM",
             MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -665,6 +669,8 @@ public sealed partial class MainForm : Form
             if (_providers.ProxyConfigurable.Count > 0)
                 foreach (var p in _providers.ProxyConfigurable)
                     p.SetProxy(homeProxy);
+            // SOCKS5 list-provider plugins (plugins\socks5) also accept the home proxy.
+            Socks5Host.Shared.SetProxy(homeProxy);
             foreach (var p in liveProviders)
                 if (p is IProxyConfigurableProvider pc && p is not IRegionalProvider)
                     pc.SetProxy(homeProxy);
@@ -1223,7 +1229,9 @@ public sealed partial class MainForm : Form
     /// and refreshes everything that depends on it.</summary>
     private void EditNetwork()
     {
-        using var dlg = new ProxySettingsDialog(_settings, _providers.SocksProviders.FirstOrDefault());
+        var socksProviders = Socks5Host.Shared.Providers;
+        using var dlg = new ProxySettingsDialog(_settings,
+            socksProviders.Count == 0 ? null : new Socks5ListAggregate(socksProviders));
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         RebuildProviders();
         _ = LoadCommunityInBackgroundAsync();
@@ -1238,8 +1246,7 @@ public sealed partial class MainForm : Form
     private void RebuildProviders()
     {
         _ = ProviderHost.Shared;   // keep the shared host warm for the first load
-        _providers = ProviderHost.Discover(
-            Path.Combine(AppContext.BaseDirectory, "plugins"), _settings.Proxies);
+        _providers = ProviderHost.Discover(PluginPaths.Vod, _settings.Proxies);
         ApplyStoredProviderCredentials();
     }
 

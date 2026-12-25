@@ -591,6 +591,15 @@ Tests (`tools/ForgedCdmTest`, `tools/CdmTest`):
   **round 2 licence 985 B field10=5**, SD KID selected via UsableKeyIds,
   sample decrypts OK (video 82453C8B… / audio 031CFAEF…).
 
+
+Reorganisation (same day, after the integration): the CDM implementations are
+now **CDM plugins** under `plugins\cdm\` — `X1XPortal.Cdms.WidevineForged`
+(ForgedWidevineCdm) and `X1XPortal.Cdms.WidevineNative` (ChromeWidevineCdm +
+ChromeCdmAbi); `WidevineCdmHost` loads `plugins\cdm\*.dll`.  VOD/LiveTV
+providers moved to `plugins\vod\`, SOCKS5 sources are now one plugin each
+under `plugins\socks5\` (Geonode, ProxyScrape, TheSpeedX, VpnLat).
+See the README "Plugin kinds" section.
+
 ## 10. Files / quick reference (env flags of the native tools)
 
 `vmpnative.exe` runs standalone (stdout).  Flags (env):

@@ -239,6 +239,32 @@ challenge bytes, and a synthetic decrypt. Run:
 dotnet run --project tools\CdmTest
 ```
 
+## Plugin kinds
+
+Plugins are DLLs under `plugins\` beside the executable, in three folders, each
+with its own host:
+
+| kind | folder | contract | loader |
+|---|---|---|---|
+| **VOD / LiveTV providers** | `plugins\vod\` | `IContentProvider` / `ILiveChannelListProvider` / `IEpgProvider` (+ `IPortalBackend` for the portal) | `ProviderHost` / `PortalHost` |
+| **SOCKS5 list providers** | `plugins\socks5\` | `ISocks5ListProvider` — one DLL per list source | `Socks5Host` |
+| **CDM plugins** | `plugins\cdm\` | `IWidevineCdm` — one DLL per CDM implementation | `WidevineCdmHost` |
+
+* `plugins\vod\`: `X1XPortal.Providers.*` (CanelaTV, CineAr, CommunityIptv, Flow,
+  MercadoPlay, Plex, PlutoTV, Portal, YouTube).
+* `plugins\socks5\`: one plugin per source —
+  `X1XPortal.Socks5Providers.Geonode`, `.ProxyScrape`, `.TheSpeedX`, `.VpnLat`
+  (the last is a WireGuard egress profile source, surfaced through the same
+  `Socks5Server.WireGuardConfig` field).
+* `plugins\cdm\`: `X1XPortal.Cdms.WidevineForged` (forged VMP host, native
+  `x1xwvforge.dll`, licence field 10 = 5) and `X1XPortal.Cdms.WidevineNative`
+  (plain Chrome widevinecdm.dll host).  The first plugin that constructs wins;
+  if the DLL is missing/broken the host tries the next one.
+
+A plugin is an assembly exporting a public class implementing the kind's
+contract with a public parameterless constructor; it is loaded into its own
+`AssemblyLoadContext` (contracts unified with the host).
+
 ## Project layout
 
 ```

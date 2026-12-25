@@ -17,9 +17,12 @@ namespace X1XPortalClient.Abstractions;
 /// The forgery (PEB writes, IAT patch, code-cave trampolines) lives entirely
 /// in C++ — see <c>native/x1xwvforge.cpp</c> and tools/VmpNative/VMP_FINDINGS.md.
 /// </summary>
-public sealed class ForgedWidevineCdm : IWidevineCdm
+public sealed class ForgedWidevineCdm : IWidevineCdm, IWidevineKeyInventory, IWidevineCdmInfo
 {
     private const string Dll = "x1xwvforge.dll";
+
+    /// <summary>IWidevineCdmInfo: name shown by the host UI.</summary>
+    public string DisplayName => "Widevine CDM (forged VMP host)";
 
     private IntPtr _handle;
     private readonly object _gate = new();

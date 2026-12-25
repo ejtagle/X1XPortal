@@ -177,7 +177,7 @@ internal delegate IntPtr GetCdmHostFuncDelegate(int hostInterfaceVersion, IntPtr
 /// Implements <see cref="IWidevineCdm"/>: the host drives the standard
 /// Challenge → Update → Decrypt flow through the CDM's vtable.
 /// </summary>
-public sealed class ChromeWidevineCdm : IWidevineCdm
+public sealed class ChromeWidevineCdm : IWidevineCdm, IWidevineKeyInventory, IWidevineCdmInfo
 {
     private static readonly TimeSpan CallbackTimeout = TimeSpan.FromSeconds(30);
 
@@ -228,6 +228,15 @@ public sealed class ChromeWidevineCdm : IWidevineCdm
     private readonly Queue<byte[]> _messages = new();
 
     public string CdmVersion => _cdmVersion;
+
+    /// <summary>IWidevineCdmInfo: name shown by the host UI.</summary>
+    public string DisplayName => "Chrome Widevine CDM";
+
+    /// <summary>Parameterless constructor used by the CDM plugin loader
+    /// (plugins\cdm\*.dll): discovers the installed Chrome/Edge CDM.</summary>
+    public ChromeWidevineCdm()
+        : this(WidevineCdmHost.FindChromeCdm()
+               ?? throw new WidevineCdmException("no Chrome/Edge widevinecdm.dll found")) { }
 
     public ChromeWidevineCdm(string cdmPath)
     {

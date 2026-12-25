@@ -4,13 +4,13 @@ using System.Runtime.Loader;
 namespace X1XPortalClient.Abstractions;
 
 /// <summary>
-/// Discovers content-provider plugins from the <c>plugins\</c> directory beside
-/// the executable and activates every exported provider interface. Each plugin
+/// Discovers VOD / LiveTV content-provider plugins from the <c>plugins\vod\</c>
+/// directory beside the executable and activates every exported provider interface. Each plugin
 /// DLL is loaded into its own <see cref="AssemblyLoadContext"/>; the shared
 /// contract assembly (X1XPortal.Abstractions) is unified with the default
 /// context so provider instances are usable through the interfaces here.
 ///
-/// Adding a provider = drop its DLL into <c>plugins\</c>; no rebuild required.
+/// Adding a provider = drop its DLL into <c>plugins\vod\</c>; no rebuild required.
 /// A broken/incompatible plugin is skipped, never fatal.
 ///
 /// Providers implementing <see cref="IRegionalProvider"/> are instantiated
@@ -43,12 +43,6 @@ public sealed class ProviderHost
     public IReadOnlyList<IEpgProvider> EpgProviders =>
         _loaded.ConvertAll(l => l.Provider).OfType<IEpgProvider>().ToList();
 
-    /// <summary>SOCKS5 list providers (public proxy servers per country), in
-    /// discovery order. Used as the fallback when the user has no proxy
-    /// configured for a country.</summary>
-    public IReadOnlyList<ISocks5ListProvider> SocksProviders =>
-        _loaded.ConvertAll(l => l.Provider).OfType<ISocks5ListProvider>().ToList();
-
     /// <summary>Plugins that accept a proxy for their own HTTP traffic (the
     /// SOCKS5 list provider routes its list downloads through a proxy when the
     /// user configures one). In discovery order.</summary>
@@ -68,7 +62,7 @@ public sealed class ProviderHost
     {
         var host = new ProviderHost();
         proxies ??= Array.Empty<ProxyConfig>();
-        pluginsDir ??= Path.Combine(AppContext.BaseDirectory, "plugins");
+        pluginsDir ??= PluginPaths.Vod;
         if (!Directory.Exists(pluginsDir)) return host;
 
         foreach (var dll in Directory.EnumerateFiles(pluginsDir, "*.dll", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))

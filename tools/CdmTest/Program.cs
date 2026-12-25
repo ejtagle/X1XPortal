@@ -39,7 +39,7 @@ internal static class Program
     {
         void LogCdm(string msg) { Console.WriteLine($"  [cdm] {msg}"); Console.Out.Flush(); }
         void LogDash(string msg) { Console.WriteLine($"  [dash] {msg}"); Console.Out.Flush(); }
-        X1XPortalClient.Abstractions.ChromeWidevineCdm.Log = LogCdm;
+        WidevineCdmHost.Log = LogCdm;
         MercadoPlayDashCdm.Log = LogDash;
         MercadoPlayClient.Log = LogDash;
 
@@ -60,14 +60,14 @@ internal static class Program
         IWidevineCdm cdm;
         try
         {
-            cdm = new ChromeWidevineCdm(cdmPath);
+            cdm = WidevineCdmHost.TryCreate(out var cdmErr) ?? throw new Exception(cdmErr ?? "no CDM plugin");
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"FAILED: {ex}");
+            Console.WriteLine($"FAILED: {ex.Message}");
             return;
         }
-        Console.WriteLine($"CDM created (version {(cdm is ChromeWidevineCdm c ? c.CdmVersion : "?")})");
+        Console.WriteLine($"CDM created ({(cdm is IWidevineCdmInfo ci ? ci.DisplayName : cdm.GetType().Name)})");
 
         // Synthesized Widevine PSSH (WidevinePsshData protobuf, scheme CENC,
         // one key id) — the same shape inputstream.adaptive builds.
@@ -239,7 +239,7 @@ internal static class Program
         void LogDash(string msg) { Console.WriteLine($"  [dash] {msg}"); Console.Out.Flush(); }
         void LogCdm(string msg) { Console.WriteLine($"  [cdm] {msg}"); Console.Out.Flush(); }
         MercadoPlayDashCdm.Log = LogDash;
-        X1XPortalClient.Abstractions.ChromeWidevineCdm.Log = LogCdm;
+        WidevineCdmHost.Log = LogCdm;
         MercadoPlayClient.Log = LogDash;
         MercadoPlayDashCdm.Resolved? resolved;
         try
@@ -258,7 +258,7 @@ internal static class Program
             Console.WriteLine($"  audio[{a.Lang}]: kid={FmtKid(a.Kid)} init={Truncate(a.InitUrl, 90)}");
         Console.WriteLine($"video init clear: {resolved.VideoInitClear.Length} bytes");
         Console.WriteLine($"audio inits clear: {resolved.AudioInitClear.Count}");
-        Console.WriteLine($"CDM version: {(resolved.Cdm is ChromeWidevineCdm c ? c.CdmVersion : "?")}");
+        Console.WriteLine($"CDM: {(resolved.Cdm is IWidevineCdmInfo ci2 ? ci2.DisplayName : resolved.Cdm.GetType().Name)}");
         Console.WriteLine($"subtitle: {resolved.SubtitlePath ?? "(none)"}");
         Console.WriteLine($"synthesized MPD length: {plan.SynthesizedMpd.Length} chars");
 
@@ -463,7 +463,7 @@ internal static class Program
         catch (Exception ex)
         {
             Console.WriteLine($"Decrypt FAILED: {ex.Message}");
-            if (resolved.Cdm is ChromeWidevineCdm cc)
+            if (resolved.Cdm is IWidevineKeyInventory cc)
             {
                 foreach (var k in cc.UsableKeyIds)
                 {

@@ -11,7 +11,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+    <ProjectReference Include="..\..\X1XPortal.Cdms.WidevineForged\X1XPortal.Cdms.WidevineForged.csproj" ReferenceOutputAssembly="false" />
     <None Include="..\..\native\x1xwvforge.dll" Link="x1xwvforge.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\X1XPortal.Cdms.WidevineForged\bin\$(Configuration)\net8.0\X1XPortal.Cdms.WidevineForged.dll"
+          Link="plugins\cdm\X1XPortal.Cdms.WidevineForged.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

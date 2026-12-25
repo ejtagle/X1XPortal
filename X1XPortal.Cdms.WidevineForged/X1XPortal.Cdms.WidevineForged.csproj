@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Cdms.WidevineForged</AssemblyName>
+    <RootNamespace>X1XPortalClient.Abstractions</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>CDM plugin (plugins\cdm): Widevine host with the forged VMP environment (native x1xwvforge.dll) — licence field 10 = 5 (verified host) without Chrome injection.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+    <None Include="..\native\x1xwvforge.dll" Link="x1xwvforge.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

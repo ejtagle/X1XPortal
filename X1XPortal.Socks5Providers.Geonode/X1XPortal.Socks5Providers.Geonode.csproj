@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Socks5Providers.Geonode</AssemblyName>
+    <RootNamespace>X1XPortalClient.Socks5Plugins</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>SOCKS5 list provider plugin (plugins\socks5): Geonode proxy list (proxylist.geonode.com, country-tagged JSON).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+    <Compile Include="..\X1XPortal.Socks5Providers.Shared\Socks5PluginCommon.cs" Link="Socks5PluginCommon.cs" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Cdms.WidevineNative</AssemblyName>
+    <RootNamespace>X1XPortalClient.Abstractions</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>CDM plugin (plugins\cdm): managed host driving Chrome's native widevinecdm.dll through its C API (ChromeWidevineCdm).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>
