@@ -114,13 +114,17 @@ public static class MslTvHandshake
         var body = entity + payloadChunk;
 
         using var req = new HttpRequestMessage(HttpMethod.Post, HandshakeEndpoint);
-        req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        req.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body));
+        req.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
         foreach (var (k, v) in BuildRequestHeaders("mintCookies", sender, "nrdp25.prod.ftl.netflix.com",
                      "en-US,en-PH,en"))
         {
             if (k == "Host") continue;
             req.Headers.TryAddWithoutValidation(k, v);
         }
+        // tv_otp.py extra headers for the handshake request.
+        req.Headers.TryAddWithoutValidation("x-netflix.esn", sender);
+        req.Headers.TryAddWithoutValidation("Content-Encoding", "msl_v1");
         using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
         var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)

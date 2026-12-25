@@ -737,3 +737,30 @@ From the extracted DSS config (`services.explore` / `services.content`):
   need a real `.wvd` (or the Widevine handshake path).
 * Next: use an actual Widevine device / WVD for the ESN + Widevine key exchange
   (cdmkeyresponse path) or investigate the nfvdid/appboot pre-step.
+
+## Round 25 — RSA handshake header fixes + pre-handshake bootstrap discovered
+
+* Added tv_otp.py's extra handshake headers: `x-netflix.esn: <ESN>` and
+  `Content-Encoding: msl_v1`; also made the body a ByteArrayContent with exactly
+  `Content-Type: application/json` (no charset). RSA handshake live retry →
+  still HTTP 400 (empty body, sets nfvdid).
+* Found what the reference does BEFORE the handshake (tv_otp.py lines ~139-305):
+  1. **Android TV config** `GET https://androidtv.prod.cloud.netflix.com/android/ninja/config`
+     with params: responseFormat json, progressive false, method get,
+     routing redirect, appType ninja, mnf NVIDIA, mId "SHIELD=ANDROID=TV",
+     appVer 23083, appVerName "12.1.9 build 23083", api 30,
+     modelgroup NVIDIASHIELDANDROIDTV2019, oemmodel "", esn ESN, osBoard darcy,
+     osDevice mdarcy, osDisplay RQ1A.210105.003.7825230_4040.2147,
+     osFingerprint NVIDIA/mdarcy/…:user/release-keys, osCpu armeabi-v7a,
+     osProduct mdarcy, validation ninja_6, ramSizeMB 2946, plus
+     env=prod, fromNM=true, nm_prefetch=true, nrdapp_version=2025.2.3.0, plain=true,
+     script_engine=v8, sessionId/authclid uuid, q=source_type%3D2%26launchUID%3D…
+     (headers: Dalvik UA, Request.Name androidninjaconfig) → **sets nfvdid cookie**.
+  2. Bootstrap TV UI: GET AUI startup URL (aui_referer) and
+     `https://nrdp.prod.cloud.netflix.com/healthcheck`.
+  3. pre-mint pathEvaluator:
+     `https://api-global.netflix.com/aui/pathEvaluator/tv/latest?…`
+     with `X-Netflix.Request.Routing: {"control_tag":"auinqtv","path":"/nq/aui/endpoint/%5E1.0.0-tv/pathEvaluator"}`.
+  Only then handshake `mintCookies`.
+* Next: port these three pre-handshake calls (session cookies) then retry RSA
+  handshake using the nfvdid from the real config endpoint.
