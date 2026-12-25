@@ -669,3 +669,26 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Next MSL pieces to port: `generate_msg_header` / `create_message`,
   `decrypt_payload_chunks`, `parse_message`, `send_message`, then the
   platform layer `msl/tv.py` + `platforms/tv_otp.py` + key exchange.
+
+## Round 22 — MSL message layer ported
+
+* New `X1XPortal.Providers.Netflix/MslMessage.cs` (from base.py):
+  - `GenerateHeaderData(messageId, sender, isHandshake, userauthdata, keyrequestdata)`
+    → JSON with messageid, renewable, handshake, capabilities
+    (compressionalgos GZIP / languages en-US,en / encoderformats JSON),
+    timestamp, sender, nonreplayable, recipient Netflix.
+  - `CreateMessage(messageId, sender, encryptionKey, signingKey, masterTokenJson,
+    masterTokenSequence, applicationData)` → concatenated MSL message:
+    `{headerdata: b64(encrypt(headerJson)), signature: HMAC(headerdata), mastertoken}`
+    + 2 payload chunks `{payload: b64(encrypt(payloadJson)), signature}` with GZIP
+    data (seq 1) and `endofmsg` (seq 2).
+  - `ParseConcatenated(text)` — manual brace/string scanner to split the
+    concatenated JSON objects (Utf8JsonReader/JsonDocument.ParseValue left the
+    reader in a bad state after the first object).
+  - `DecryptPayloadChunks(chunks, encryptionKey)` — decrypt chunk → payload JSON
+    → base64 data → GZIP → concatenated text.
+* Round-trip test: CreateMessage(1, "nf-tv", key 00..0f, sign key 10..2f,
+  mastertoken stub, seq 7, {id:1,method:"video"}) → 1412 chars →
+  ParseConcatenated = 3 parts → DecryptPayloadChunks = `{"id":1,"method":"video"}` ✔
+* Next: send_message (HTTP POST with header/payload), master token/key exchange
+  (Widevine or RSA), then tv_otp CLCS layer.
