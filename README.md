@@ -372,6 +372,41 @@ Implemented by:
 
 QR rendering uses the `QRCoder` NuGet package.
 
+## Streaming portal providers (Disney+ / Prime Video / Netflix)
+
+These three Android-TV streaming apps are being reverse-engineered; the full
+research log is in `tools/StreamingPortals/FINDINGS.md`.
+
+* **Prime Video** (`X1XPortal.Providers.PrimeVideo`, id `primevideo`)
+  * QR login: `POST https://api.amazon.com/auth/create/codepair` → `public_code`;
+    QR is `https://app.primevideo.com/mytv?r=web&code=<public_code>`; poll
+    `POST https://api.amazon.com/auth/register` (401 `Unauthorized` = pending,
+    200 returns the bearer tokens on approval). Live-verified.
+  * Search: public primevideo.com search-page scraping (40 cards).
+  * Details: public `/detail/<id>` page scrape (title, synopsis).
+  * Recommended: broad public search queries (popular / amazon original).
+  * Playback: not wired yet.
+* **Disney+** (`X1XPortal.Providers.DisneyPlus`, id `disneyplus`)
+  * homepage Next.js `__NEXT_DATA__` feed with titles + posters — live.
+  * anonymous DSS device token: GraphQL `registerDevice` with the app apiKey
+    (`Authorization: Bearer <apiKey>`), token at
+    `extensions.sdk.token.accessToken` (14 400 s).
+  * real search via the content `getSiteSearch` endpoint — live
+    (“moana” → 15 hits).
+  * details from the homepage `DetailEntityHero` node; search hits get a cached
+    title/runtime fallback.
+  * Sign-in: MyDisney e-mail/password only (this APK has no TV QR sign-in);
+    playback needs a signed-in profile (anonymous → 403 “Profile not present”).
+* **Netflix** (`X1XPortal.Providers.Netflix`, id `netflix`) — scaffold only.
+  The TV pairing-code login (8 digits at netflix.com/tv2) is MSL/CLCS based and
+  needs a port of the MSL handshake (public reference: Lealdream/MSL).
+* **ProtonVPN** SOCKS5 source (`X1XPortal.Socks5Providers.ProtonVpn`) — TV QR
+  login via the session fork (`auth/v4/sessions/forks`; QR
+  `account.proton.me/vpn/tv/code/<code>`) — live; server list / WireGuard
+  config still pending.
+
+EPG / LiveTV: these SVOD portals do not expose a linear guide; none implemented.
+
 ## Project layout
 
 ```

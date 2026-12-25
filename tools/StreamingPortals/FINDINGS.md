@@ -634,3 +634,16 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Added **`X1XPortal.Providers.Netflix` scaffold** (id `netflix`) implementing
   IPlayableContentProvider/IRecommendedContentProvider/IRegionalProvider/
   IProxyConfigurableProvider with empty methods (builds + copied as VodPlugin).
+
+## Round 20 — Netflix MSL toolkit scope + README provider docs
+
+* Cloned github Lealdream/MSL (`%TEMP%\\nf-msl-src`): 21 Python files, ~316 KB.
+  Largest: `platforms/tv_otp.py` 53 KB, `platforms/tv.py` 46 KB, `platforms/mgk.py`
+  36 KB, `platforms/ios.py` 22 KB, `platforms/android.py` 20 KB; `msl/base.py`
+  19 KB, `msl/web.py` 19 KB, helpers 18 KB, `msl/tv.py` 16 KB, `msl/android.py`
+  15 KB, `msl/ios.py` 12 KB. Porting this to C# is a multi-round project
+  (MSL message encryption/HMAC + key exchange, CLCS GraphQL session, pbo/token
+  flows, Widevine or RSA identity).
+* README: added a "Streaming portal providers" section documenting the state of
+  Prime Video, Disney+, Netflix and the ProtonVPN SOCKS5 source (QR login,
+  search, details, caveats).
