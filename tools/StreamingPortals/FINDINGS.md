@@ -999,3 +999,10 @@ From the extracted DSS config (`services.explore` / `services.content`):
   `ExtraText` "Movies Top 10 · #NN" / "TV Top 10 · #NN".
 * Also checked settings.json (names only): `ProviderCredentials` and
   `ProviderData` are empty — no configured accounts exist for authenticated tests.
+
+## Round 43 — Netflix Tudum feed thumbnails
+
+* Tudum Top-10 cards include an `<img src="https://dnm.nflximg.net/api/v6/…png?r=…"
+  alt="<title>">` (title-art logo) — `GetRecommendedAsync` now sets
+  `ProviderSearchHit.ThumbnailUrl` from that img src.
+  Live: "Bad Day" → https://dnm.nflximg.net/api/v6/R1-E6Jq5Y2rzZ1FaopAPo_d57E0/…png?r=d9e.

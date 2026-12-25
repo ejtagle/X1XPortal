@@ -84,10 +84,12 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
                     var rank = m.Groups[1].Value;
                     var id = prefix + rank;
                     if (title.Length == 0 || !seen.Add(id)) continue;
+                    var sm = Regex.Match(slice, "<img[^>]+src=\"([^\"]+)\"");
+                    var thumb = sm.Success ? WebUtility.HtmlDecode(sm.Groups[1].Value) : null;
                     list.Add(new ProviderSearchHit(
                         ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
                         ItemId: id, Title: title, Subtitle: null,
-                        DurationText: null, ExtraText: label + rank, ThumbnailUrl: null));
+                        DurationText: null, ExtraText: label + rank, ThumbnailUrl: thumb));
                 }
             }
         }
