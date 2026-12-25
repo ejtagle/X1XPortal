@@ -692,3 +692,19 @@ From the extracted DSS config (`services.explore` / `services.content`):
   ParseConcatenated = 3 parts → DecryptPayloadChunks = `{"id":1,"method":"video"}` ✔
 * Next: send_message (HTTP POST with header/payload), master token/key exchange
   (Widevine or RSA), then tv_otp CLCS layer.
+
+## Round 23 — MSL send path (session) ported + mock round-trip
+
+* New `X1XPortal.Providers.Netflix/MslSession.cs` = base.py `send_message`:
+  - state: Sender ("nf-tv"), EncryptionKey, SigningKey, MasterTokenJson,
+    MasterTokenSequence, MessageId (incremented per send).
+  - `SendAsync(http, endpoint, applicationData, ct, query?, headers?)` →
+    CreateMessage → POST (text/plain body) → must be HTTP 200, non-empty,
+    starting with `{` → ParseConcatenated → decode/throw on `errordata` →
+    DecryptPayloadChunks with the session encryption key → (header, payload).
+* Tested via a mock HttpMessageHandler that decrypts the request and replies
+  with an MSL message built by `CreateMessage(… "Netflix" …)`:
+  server got `{"method":"video"}`; client got payload `{"result":{"ok":true}}`;
+  outer header has headerdata + mastertoken ✔
+* Next: handshake (master token + Widevine/RSA key exchange), msl/tv.py
+  (build_request_headers, manifest defaults), then CLCS + tv_otp flow.
