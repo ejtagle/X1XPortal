@@ -764,3 +764,32 @@ From the extracted DSS config (`services.explore` / `services.content`):
   Only then handshake `mintCookies`.
 * Next: port these three pre-handshake calls (session cookies) then retry RSA
   handshake using the nfvdid from the real config endpoint.
+
+## Round 26 — Netflix nfvdid bootstrap ported; RSA handshake still 400
+
+* New `MslTvBootstrap.cs` — `FetchNfvdidAsync(http, esn)` implements tv_otp.py's
+  Android TV ninja-config GET (all ANDROID_CONFIG_PARAMS: responseFormat json,
+  progressive false, method get, routing redirect, appType ninja, mnf NVIDIA,
+  mId SHIELD=ANDROID=TV, appVer 23083, appVerName "12.1.9 build 23083", api 30,
+  modelgroup NVIDIASHIELDANDROIDTV2019, oemmodel "", esn, osBoard darcy,
+  osDevice mdarcy, osDisplay RQ1A.210105.003.7825230_4040.2147, osFingerprint
+  NVIDIA/mdarcy/…:user/release-keys, osCpu armeabi-v7a, osProduct mdarcy,
+  validation ninja_6, ramSizeMB 2946, path ['deviceConfig'] + ['fpConfig'])
+  with headers Dalvik UA / X-Netflix.Client.Request.Name androidninjaconfig /
+  Request.Client.Context {"appState":"foreground"}.
+* Live: config → **200, 1137-byte JSON, sets nfvdid cookie** (CookieContainer=1).
+  (Windows .NET could not validate that host's TLS chain — probe used
+  AcceptAnyServerCertificateValidator; Python's setup_session has a verify_tls
+  switch too.)
+* Also did tv_otp's next bootstrap calls in the same cookie session:
+  AUI `auiStartup.js` GET → 200, 6.2 MB; `nrdp.prod.cloud.netflix.com/healthcheck`
+  → 200, 19 bytes. Cookies still only nfvdid.
+* Then `MslTvHandshake.RsaHandshakeAsync` with that real nfvdid cookie → still
+  **HTTP 400** empty body. Remaining differences vs tv_otp: the pre-mint
+  `pathEvaluator` call (api-global.netflix.com/aui/pathEvaluator/tv/latest?… with
+  X-Netflix.Request.Routing {"control_tag":"auinqtv", …}) and a real Widevine
+  system id in the ESN (we used a random sid); tv_otp actually always uses the
+  Widevine (cdmkeyresponse) path after the handshake.
+* Next: port pathEvaluator (listed in round-25 notes) and/or try the Widevine
+  handshake path with a real device; oracle for the 400 body is the server
+  reply headers only (empty body).
