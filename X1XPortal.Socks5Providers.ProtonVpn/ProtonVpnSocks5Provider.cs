@@ -40,6 +40,8 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
     private DateTimeOffset _tokenExpiry = DateTimeOffset.MinValue;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly List<Logical> _logicals = new();
+    private ProtonCertificateKeys? _certKeys;
+    private bool _certRegistered;
     private sealed record Logical(string Country, string Name, string Id, string EntryIp, string PubKey, int Tier, int Features);
 
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
@@ -55,11 +57,24 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
 
     public async Task<IReadOnlyList<Socks5Server>> GetServersAsync(CancellationToken ct = default)
     {
-        try { await FetchLogicalServersAsync(ct).ConfigureAwait(false); }
-        catch { }
-        // WireGuard config generation needs the certificate registration step —
-        // until that is wired up the logicals only feed SupportedCountries.
-        return Array.Empty<Socks5Server>();
+        try
+        {
+            if (!await FetchLogicalServersAsync(ct).ConfigureAwait(false)) return Array.Empty<Socks5Server>();
+            if (!await EnsureCertificateAsync(ct).ConfigureAwait(false) || _certKeys is null)
+                return Array.Empty<Socks5Server>();
+            var priv = ProtonWireGuard.ToX25519PrivateKeyBase64(_certKeys.PrivateKeyPem);
+            var list = new List<Socks5Server>();
+            foreach (var l in _logicals)
+            {
+                var cfg = ProtonWireGuard.BuildConfig(priv, l.Name, l.PubKey, l.EntryIp);
+                list.Add(new Socks5Server
+                {
+                    Host = l.Name, Port = 51820, Country = l.Country, Source = "protonvpn", WireGuardConfig = cfg,
+                });
+            }
+            return list;
+        }
+        catch { return Array.Empty<Socks5Server>(); }
     }
 
     // ── IAuthConfigurable ──
@@ -73,6 +88,8 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
         _uid = _refreshToken = _accessToken = null;
         _tokenExpiry = DateTimeOffset.MinValue;
         _logicals.Clear();
+        _certKeys = null;
+        _certRegistered = false;
         if (_token is null) return Task.FromResult(false);
         try
         {
@@ -152,6 +169,42 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
             }
         }
         return _logicals.Count > 0;
+    }
+
+    /// <summary>POST /vpn/v1/certificate with the generated Ed25519 public key
+    /// (Mode session, ClientPublicKeyMode EC). Tries the PEM body then the full PEM.
+    /// The response Certificate is not otherwise needed — the WireGuard key is
+    /// derived locally from our private key.</summary>
+    private async Task<bool> EnsureCertificateAsync(CancellationToken ct)
+    {
+        if (_certRegistered && _certKeys is not null) return true;
+        if (!await EnsureAccessTokenAsync(ct).ConfigureAwait(false)) return false;
+        _certKeys ??= ProtonCertificate.Generate();
+        foreach (var clientKey in new[] { _certKeys.PublicKeyBase64, _certKeys.PublicKeyPem })
+        {
+            using var http = MakeHttp();
+            var body = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["ClientPublicKey"] = clientKey,
+                ["ClientPublicKeyMode"] = "EC",
+                ["DeviceName"] = "Android TV",
+                ["Mode"] = "session",
+                ["Features"] = Array.Empty<string>(),
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{ApiBase}/vpn/v1/certificate")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _accessToken);
+            req.Headers.TryAddWithoutValidation("x-pm-uid", _uid);
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode)
+            {
+                _certRegistered = true;
+                return true;
+            }
+        }
+        return false;
     }
 
     // ── IQrLoginProvider ──

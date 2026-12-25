@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
   </ItemGroup>
 
 </Project>

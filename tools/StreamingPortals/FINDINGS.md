@@ -941,3 +941,25 @@ From the extracted DSS config (`services.explore` / `services.content`):
   or POST `/api/vpn/v1/certificate/key/EC`), register the certificate for a
   logical server, build `ProtonWireGuard.BuildConfig(...)` per country and
   return Socks5Server{WireGuardConfig}.
+
+## Round 38 — ProtonVPN Ed25519 certificate + WireGuard Socks5Server entries
+
+* ProtonVpn plugin now references `BouncyCastle.Cryptography 2.4.0` and has
+  `ProtonCertificate.Generate()`: Ed25519 key pair (BouncyCastle
+  Ed25519KeyPairGenerator) → PKCS#8 private PEM, SPKI public PEM, public PEM body
+  base64 (60 chars) — the same shape as gopenpgp's KeyPair.
+* Provider: `EnsureCertificateAsync` → POST `{api}/vpn/v1/certificate` with
+  `{ClientPublicKey:<base64 body then fallback full PEM>, ClientPublicKeyMode:"EC",
+  DeviceName:"Android TV", Mode:"session", Features:[]}` + Bearer access token +
+  x-pm-uid (app's ProtonApiRetroFit getCertificate request shape).
+* `GetServersAsync` now: refresh → logicals → certificate → for each logical
+  (first server's EntryIP/X25519PublicKey) build
+  `ProtonWireGuard.BuildConfig(ToX25519PrivateKeyBase64(privPem), name, pubkey, ip)`
+  → `Socks5Server{Host=l.Name, Port=51820, Country=l.Country, Source="protonvpn",
+  WireGuardConfig=…}`. ConfigureAsync reset also clears cert state.
+* Build OK. Sanity: generated Ed25519 key → pub key body 60 chars, PEM header
+  `-----BEGIN PUBLIC KEY-----`, derived x25519 base64 44 chars.
+* Untested end-to-end (needs a real approved Proton account via the QR fork);
+  certificate endpoints/paths follow the app source (api.protonvpn.ch) and gist.
+* Next: verify live with a signed-in Proton account; tweak certificate body /
+  server choice if needed.
