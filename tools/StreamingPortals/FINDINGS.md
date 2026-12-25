@@ -647,3 +647,25 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * README: added a "Streaming portal providers" section documenting the state of
   Prime Video, Disney+, Netflix and the ProtonVPN SOCKS5 source (QR login,
   search, details, caveats).
+
+## Round 21 — Netflix MSL port started (crypto primitives)
+
+* No .NET/C# Netflix-MSL implementation exists publicly (only Netflix's Java
+  `Netflix/msl` and Python ports). No `.wvd` file exists in the workspace, so the
+  TV/MSL profile test would need a Widevine device file (or the android_rsa
+  no-WVD variant).
+* Started the C# port: `X1XPortal.Providers.Netflix/MslCrypto.cs` mirrors
+  Lealdream/MSL `modules/msl/base.py` primitives:
+  - `AesCbcEncrypt/Decrypt` (AES-CBC, PKCS#7)
+  - `SignHmacSha256Base64(key, text)` = base64(HMAC-SHA256)
+  - `GzipCompressBase64`
+  - `EncryptPayloadChunk(plaintext, encryptionKey, masterTokenSequence,
+     sender, iv)` → `{"ciphertext":"…","keyid":"<sender>_<seq>","sha256":"AA==","iv":"…"}`
+    (exactly base.py `encrypt()`)
+  - `DecryptPayloadChunk`
+* **Cross-checked against a Python reference vector** (key 001122…, iv 000102…,
+  "hello MSL"): identical ciphertext `Bcuak3ogdmuy5Sip9UcmDA==` and HMAC
+  `DNL+cSIWYlgICAv67Yd1TgZKmRhUlRrPD2LojzRKsx8=`.
+* Next MSL pieces to port: `generate_msg_header` / `create_message`,
+  `decrypt_payload_chunks`, `parse_message`, `send_message`, then the
+  platform layer `msl/tv.py` + `platforms/tv_otp.py` + key exchange.
