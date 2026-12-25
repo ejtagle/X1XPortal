@@ -340,6 +340,36 @@ Implemented by:
   once approved. The token is stored as `ProviderCredentials.Token` (same as a
   pasted X-Plex-Token).
 
+* **Canela TV** — OAuth device grant (from the Android TV app):
+  `POST https://auth.canela.tv/oauth/device/code` with the TV app's
+  `client_id` / scope / Auth0 audience → `device_code`, `user_code`,
+  `verification_uri_complete`; the QR encodes the verification URI, the code
+  is shown underneath; `POST https://auth.canela.tv/oauth/token`
+  (`grant_type=urn:ietf:params:oauth:grant-type:device_code`) is polled until
+  it returns `access_token` / `refresh_token` (stored as the Token JSON).
+* **Mercado Play** — `POST https://login-tv.mercadolibre.com/login/transactions`
+  (navigation + context) → a `qr_identification` challenge transaction;
+  `POST https://api.mercadolibre.com/mplay/login/qr_challenge` (headers
+  `site_id`/`version`) → `challenge_id`, `challenge_code`, `qr_code`,
+  `interval`, `ttl`; `POST …/qr_challenge/{id}/status` → `pending` /
+  `approved` / `expired`; on `approved`, `PATCH` the transaction's challenge
+  href with `{responses:[{answer:{transaction_code},code:"qr_identification"}]}`
+  → `access_token` / `refresh_token`.
+* **Flow** — "EasyLogin" (Android TV): `GET
+  https://easylogin.app.flow.com.ar/easylogin/v1/code` → code + sessionID;
+  WebSocket `wss://easylogin.app.flow.com.ar/` receives `{"method":"code"}`,
+  we send `{"method":"start","data":{sessionId,code,SDK:true,…}}`; the QR is
+  `https://web.app.flow.com.ar/easyLogin?code=<code>`; the server pushes
+  `method:"flowaccesstoken"` with `{flowaccesstoken,accountId,crm,flowName}`.
+* **Pluto TV** — activation code (Viacom auth suite): `POST
+  https://auth.mtvnservices-q.mtvi.com/accessToken?clientId=paramount-plus-androidtv&countryCode=us`
+  → applicationAccessToken (Bearer); `POST …/access/activationCode` with
+  `{secondScreenEntryPoint:"viacomAccountSignIn", mvpdCode:null}` →
+  `activationCode` + `activationUrl` (QR = `activationUrl + "?activationCode=" + code`);
+  `GET …/access/activationCode/{code}` → `signInStatus`
+  (`notStarted`/`started`/`succeeded`/`failed`/`cancelled`); on success a fresh
+  accessToken is fetched.
+
 QR rendering uses the `QRCoder` NuGet package.
 
 ## Project layout
