@@ -19,15 +19,18 @@ namespace X1XPortalClient.Flow;
 /// because Flow content is Widevine-encrypted DASH; without it StartPlaybackAsync
 /// returns null.
 /// </summary>
-public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurableProvider, IStoreAwareProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider
+public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurableProvider, IStoreAwareProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider, IQrLoginProvider
 {
     private FlowClient _client;
     private IProviderStore? _store;
+    private ProxyConfig? _proxy;
+    private FlowQrLogin? _qr;
 
     public FlowProvider() : this(null) { }
 
     public FlowProvider(ProxyConfig? proxy)
     {
+        _proxy = proxy;
         _client = new FlowClient(proxy);
     }
 
@@ -39,12 +42,40 @@ public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurablePr
 
     public void SetProxy(ProxyConfig? proxy)
     {
+        var old = _qr;
+        _qr = null;
+        if (old is not null) _ = old.DisposeAsync();
         _client.Dispose();
         _client = new FlowClient(proxy);
+        _proxy = proxy;
     }
 
     public ProviderAuthKind AuthKinds => ProviderAuthKind.Token | ProviderAuthKind.UserPassword;
     public string? AuthHint => "Flow account: paste a JWT from a logged-in browser session (password login is WAF-blocked for non-browser clients).";
+
+    // ── Flow Android TV EasyLogin QR flow ──
+
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        try
+        {
+            if (_qr is not null) { var old = _qr; _qr = null; await old.DisposeAsync().ConfigureAwait(false); }
+            var qr = new FlowQrLogin(_proxy);
+            _qr = qr;
+            var info = await qr.StartAsync(ct).ConfigureAwait(false);
+            if (info is null) { _qr = null; await qr.DisposeAsync().ConfigureAwait(false); return null; }
+            return new QrLoginStart(
+                LoginId: "flow-easylogin",
+                Payload: $"https://web.app.flow.com.ar/easyLogin?code={info.Code}",
+                ExpiresAt: DateTimeOffset.UtcNow.AddMilliseconds(info.ExpiresInMs),
+                Instructions: "Scan this QR code with the Flow app on your phone, or open the URL and enter the code shown.",
+                DisplayCode: info.Code);
+        }
+        catch { return null; }
+    }
+
+    public Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct) =>
+        Task.FromResult(_qr?.Poll() ?? QrLoginResult.Failed("QR login session is not active"));
 
     public void AttachStore(IProviderStore store) => _store = store;
 
