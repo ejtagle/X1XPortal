@@ -83,3 +83,22 @@ certificate/WireGuard config generation → actual `Socks5Server` entries.
 - EPG / LiveTV for any of the three SVOD portals (they expose no linear guide).
 - Shared code refactors beyond reusing `ProxySupport`, the QR dialog and the
   provider interfaces.
+
+## Addendum (rounds 34-38)
+
+- Disney+ search hits: poster thumbnail from `image.tile` + `programType · year · rating`
+  in ExtraText (e.g. `movie · 2016 · PG`); search-hit full details still only
+  title/runtime (search contentId is a different id space from web entity UUIDs).
+- Prime Video details: Title from `parentTitle`, Author from directors.
+- ProtonVPN (code, not yet verified against a signed-in account):
+  - `auth/v4/refresh` (UID + RefreshToken → AccessToken, RefreshToken, ExpiresIn);
+  - `/vpn/v2/logicals` fetch (Bearer + x-pm-uid) → logicals (ExitCountry, Name,
+    first server EntryIP + X25519PublicKey) → SupportedCountries;
+  - Ed25519 key (BouncyCastle) → `POST /vpn/v1/certificate`
+    (ClientPublicKeyMode "EC", DeviceName "Android TV", Mode "session");
+    X25519 private derivation verified against Python;
+  - `GetServersAsync` builds `Socks5Server{WireGuardConfig}` per logical
+    (Host=logical name, Port 51820, Country, Source "protonvpn",
+    ProtonWireGuard.BuildConfig with EntryIP:51820 / X25519PublicKey).
+- Netflix: MSL C# port (crypto/message/session/RSA handshake/bootstrap incl.
+  pathEvaluator) — RSA handshake returns HTTP 400; no .wvd on this machine.
