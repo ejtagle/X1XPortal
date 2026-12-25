@@ -121,8 +121,72 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
         return all.Where(h => h.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
-    public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct) =>
-        Task.FromResult<ProviderContentDetails?>(null);
+    private static JsonElement? FindHero(JsonElement e)
+    {
+        if (e.ValueKind == JsonValueKind.Object)
+        {
+            if (e.TryGetProperty("_type", out var ty) && ty.ValueKind == JsonValueKind.String &&
+                ty.GetString() == "DetailEntityHero") return e;
+            foreach (var p in e.EnumerateObject())
+            {
+                var r = FindHero(p.Value);
+                if (r.HasValue) return r;
+            }
+        }
+        else if (e.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in e.EnumerateArray())
+            {
+                var r = FindHero(item);
+                if (r.HasValue) return r;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Scrape /browse/entity-&lt;uuid&gt; __NEXT_DATA__.stitchDocument for the
+    /// DetailEntityHero node (titleVisual.alt, synopsisText, releaseYear, runtimeMs,
+    /// genres). Qualities stays empty — DSS playback is not wired yet.</summary>
+    public async Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
+    {
+        try
+        {
+            using var http = MakeHttp();
+            var url = "https://www.disneyplus.com/browse/" + Uri.EscapeDataString(itemId);
+            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var m = Regex.Match(html, "<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", RegexOptions.Singleline);
+            if (!m.Success) return null;
+            using var doc = JsonDocument.Parse(m.Groups[1].Value);
+            if (!doc.RootElement.TryGetProperty("props", out var props) ||
+                !props.TryGetProperty("pageProps", out var pp) ||
+                !pp.TryGetProperty("stitchDocument", out var stitch)) return null;
+            var hero = FindHero(stitch);
+            if (hero is null) return null;
+            var h = hero.Value;
+            string? title = null;
+            if (h.TryGetProperty("titleVisual", out var tv) && tv.ValueKind == JsonValueKind.Object &&
+                tv.TryGetProperty("alt", out var alt) && alt.ValueKind == JsonValueKind.String)
+                title = alt.GetString();
+            var desc = h.TryGetProperty("synopsisText", out var sn) && sn.ValueKind == JsonValueKind.String
+                ? sn.GetString() : null;
+            long runtimeMs = 0;
+            if (h.TryGetProperty("runtimeMs", out var rm) && rm.ValueKind == JsonValueKind.Number && rm.TryGetInt64(out var ms))
+                runtimeMs = ms;
+            return new ProviderContentDetails(
+                Title: title ?? itemId,
+                Author: null,
+                LengthSeconds: runtimeMs / 1000,
+                IsLive: false,
+                Description: desc,
+                Qualities: Array.Empty<ProviderQualityOption>(),
+                Audios: Array.Empty<ProviderAudioOption>(),
+                Subtitles: Array.Empty<ProviderSubtitleOption>(),
+                SkipSegments: Array.Empty<ProviderSkipSegment>());
+        }
+        catch { return null; }
+    }
 
     public Task<ProviderPlaybackSession?> StartPlaybackAsync(
         string itemId, ProviderQualityOption quality, ProviderAudioOption? audio,

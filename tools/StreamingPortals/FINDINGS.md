@@ -398,3 +398,22 @@ payload, then find how the TV polls that login (DSS EventEdge
     earlier rounds) — there is no TV QR sign-in in the APK.
 * Next: fetch `/browse/entity-<uuid>` Next.js pages to scrape title/synopsis
   (2.2 MB page, 200 OK), then look at the DSS GraphQL catalog/search APIs.
+
+## Round 11 — Disney+ entity detail scrape implemented
+
+* `GET https://www.disneyplus.com/browse/entity-<uuid>` → 200, ~0.8 MB Next.js page;
+  `__NEXT_DATA__.props.pageProps.stitchDocument.mainContent[0]` is the
+  **`DetailEntityHero`** node with:
+  - `synopsisText` (full synopsis)
+  - `releaseYear` (2026), `runtimeMs` (4946000 → 82 min), `genres` ["Music","Variety"]
+  - `titleVisual` / `backgroundImage`: `{alt, defaultImage.source}` where source is a
+    real URL: `https://disney.images.edge.bamgrid.com/ripcut-delivery/v2/variant/disney/<id>/compose?format=webp&width=2880`
+  - `detailIcons` (TV-PG), `offers`, etc.
+  (the stitchDocument also has `ldJSON` metadata + related sliders whose child
+  metadata carries year/rating etc.)
+* Implemented `DisneyPlusProvider.GetContentAsync(itemId)` — itemId is the
+  `entity-<uuid>` from the feed: fetch page → __NEXT_DATA__ → recursive
+  `_type=="DetailEntityHero"` → Title (titleVisual.alt), LengthSeconds
+  (runtimeMs/1000), Description (synopsisText). Qualities empty (playback not
+  wired). **Live test:** “Disney Parks Magical Christmas Day Parade”,
+  4946 s, synopsis OK.
