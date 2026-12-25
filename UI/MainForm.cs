@@ -82,7 +82,7 @@ public sealed partial class MainForm : Form
     private Panel _details = null!;
     private TableLayoutPanel _detailsGrid = null!;
 
-    private ToolStripStatusLabel _lblStatus = null!, _lblHeartbeat = null!;
+    private ToolStripStatusLabel _lblStatus = null!, _lblHeartbeat = null!, _lblCdm = null!;
 
     // ── selection state ──
     private CancellationTokenSource? _detailCts;
@@ -117,6 +117,7 @@ public sealed partial class MainForm : Form
         Load += async (_, _) =>
         {
             ApplyStoredProviderCredentials();   // must precede the first search/live loads
+            RefreshCdmStatus();                 // probe the Widevine CDM for the status bar
             await LoadAllAsync();
         };
         FormClosed += (_, _) =>
@@ -162,7 +163,8 @@ public sealed partial class MainForm : Form
 		var miPlayer = new ToolStripMenuItem("&Player…", null, (_, _) => EditPlayer());
         var miProviders = new ToolStripMenuItem("&Providers / credentials…", null, async (_, _) => await ProviderLoginAsync());
         var miNetwork = new ToolStripMenuItem("&Network / proxies…", null, (_, _) => EditNetwork());
-        mTools.DropDownItems.AddRange(new ToolStripItem[] { miProviders, miNetwork, new ToolStripSeparator(), miPlayer });
+        var miWidevine = new ToolStripMenuItem("&Widevine CDM…", null, (_, _) => ShowWidevineInfo());
+        mTools.DropDownItems.AddRange(new ToolStripItem[] { miProviders, miNetwork, new ToolStripSeparator(), miPlayer, miWidevine });
 
         menu.Items.AddRange(new ToolStripItem[] { mFile, mData, mTools });
         MainMenuStrip = menu;
@@ -422,8 +424,9 @@ public sealed partial class MainForm : Form
         // ── status strip ──
         var status = new StatusStrip();
         _lblStatus = new ToolStripStatusLabel("Ready.") { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
+        _lblCdm = new ToolStripStatusLabel("Widevine: —") { ForeColor = SystemColors.GrayText };
         _lblHeartbeat = new ToolStripStatusLabel("heartbeat: —");
-        status.Items.AddRange(new ToolStripItem[] { _lblStatus, _lblHeartbeat });
+        status.Items.AddRange(new ToolStripItem[] { _lblStatus, _lblCdm, _lblHeartbeat });
 
         // ── root ──
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
@@ -505,6 +508,74 @@ public sealed partial class MainForm : Form
     }
 
     private void SetStatus(string text) => _lblStatus.Text = text;
+
+    /// <summary>Probes the Widevine CDM and updates the status-bar label. Runs
+    /// once at load and from Tools ▸ Widevine CDM….</summary>
+    private void RefreshCdmStatus()
+    {
+        try
+        {
+            if (!WidevineCdmHost.IsAvailable())
+            {
+                _lblCdm.Text = "Widevine: no CDM";
+                _lblCdm.ForeColor = SystemColors.GrayText;
+                return;
+                }
+            using var cdm = WidevineCdmHost.TryCreate(out var error);
+            if (cdm is ChromeWidevineCdm chrome)
+            {
+                _lblCdm.Text = $"Widevine: Chrome CDM {chrome.CdmVersion}";
+                _lblCdm.ForeColor = SystemColors.HotTrack;
+            }
+            else if (cdm is not null)
+            {
+                _lblCdm.Text = "Widevine: managed module";
+                _lblCdm.ForeColor = SystemColors.HotTrack;
+            }
+            else
+            {
+                _lblCdm.Text = $"Widevine: {(error ?? "unavailable")}";
+                _lblCdm.ForeColor = SystemColors.GrayText;
+            }
+        }
+        catch (Exception ex)
+        {
+            _lblCdm.Text = $"Widevine: {ex.Message}";
+            _lblCdm.ForeColor = SystemColors.GrayText;
+        }
+    }
+
+    /// <summary>Tools ▸ Widevine CDM… — shows which CDM the app will use and
+    /// where it was found, so the user can confirm DRM playback is available.</summary>
+    private void ShowWidevineInfo()
+    {
+        var native = WidevineCdmHost.FindChromeCdm();
+        var (exe, dll, exeSig, dllSig) = WidevineCdmHost.BrowserHostFiles();
+        var plugins = Path.Combine(AppContext.BaseDirectory, "plugins");
+        var managed = WidevineCdmHost.CandidatePaths().FirstOrDefault(File.Exists);
+
+        var lines = new List<string>
+        {
+            "Widevine CDM status",
+            "",
+            $"Managed module (plugins\\widevine.dll): {(managed ?? "not installed")}",
+            "",
+            "Browser native CDM (widevinecdm.dll):",
+            $"  path:   {native ?? "not found"}",
+            $"  exe:    {exe ?? "—"}",
+            $"  exe.sig:{exeSig ?? "—"}",
+            $"  dll:    {dll ?? "—"}",
+            $"  dll.sig:{dllSig ?? "—"}",
+            "",
+            WidevineCdmHost.IsAvailable()
+                ? "DRM playback is available — DASH streams decrypt through this CDM."
+                : "No CDM found. Install Google Chrome or Microsoft Edge, or drop a managed widevine.dll into plugins\\.",
+        };
+
+        MessageBox.Show(this, string.Join(Environment.NewLine, lines), "Widevine CDM",
+            MessageBoxButtons.OK, MessageBoxIcon.Information);
+        RefreshCdmStatus();
+    }
 
     /* ════════════════════════════ data loading ════════════════════════════ */
 

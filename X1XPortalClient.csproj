@@ -9,6 +9,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <AssemblyName>X1XPortalClient</AssemblyName>
     <RootNamespace>X1XPortalClient</RootNamespace>
+    <StartupObject>X1XPortalClient.Program</StartupObject>
     <Version>1.0.0</Version>
     <Product>X1X Portal Client</Product>
     <Description>Windows client for the Xuper (X1X) portalCore IPTV system - catalogue browsing, EPG and VLC playback.</Description>
@@ -18,6 +19,15 @@
        combos — compiled into the executable, never read from disk. -->
   <ItemGroup>
     <EmbeddedResource Include="Gfx/flags/*.png" />
+  </ItemGroup>
+
+  <!-- The root project globs every *.cs under its folder, which also reaches
+       into the nested provider / tool projects and their obj\bin output (each
+       generates its own AssemblyInfo.cs). Keep only the project's own sources
+       plus the SDK-generated assembly info; drop the nested build artifacts. -->
+  <ItemGroup>
+    <Compile Remove="**/obj/**/*.cs" />
+    <Compile Remove="**/bin/**/*.cs" />
   </ItemGroup>
 
   <!-- Vendored pure-managed WireGuard client (TqkLibrary.VpnClient): WireGuard
@@ -127,49 +137,28 @@
     <Compile Remove="ThirdParty\**\*.cs" />
     <None Remove="ThirdParty\**" />
     <EmbeddedResource Remove="ThirdParty\**\*" />
+    <Compile Remove="tools\**\*.cs" />
+    <None Remove="tools\**" />
+    <EmbeddedResource Remove="tools\**\*" />
   </ItemGroup>
 
-  <!-- Copy provider plugin assemblies into plugins\ beside the exe -->  <Target Name="CopyProviderPlugins" AfterTargets="Build">
-    <Copy SourceFiles="X1XPortal.Providers.YouTube\bin\$(Configuration)\net8.0\X1XPortal.Providers.YouTube.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.YouTube\bin\$(Configuration)\net8.0\X1XPortal.Providers.YouTube.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.Socks5\bin\$(Configuration)\net8.0\X1XPortal.Providers.Socks5.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.Socks5\bin\$(Configuration)\net8.0\X1XPortal.Providers.Socks5.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.PlutoTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.PlutoTV.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.PlutoTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.PlutoTV.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.Plex\bin\$(Configuration)\net8.0\X1XPortal.Providers.Plex.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.Plex\bin\$(Configuration)\net8.0\X1XPortal.Providers.Plex.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.CineAr\bin\$(Configuration)\net8.0\X1XPortal.Providers.CineAr.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.CineAr\bin\$(Configuration)\net8.0\X1XPortal.Providers.CineAr.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.CanelaTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.CanelaTV.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.CanelaTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.CanelaTV.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.MercadoPlay\bin\$(Configuration)\net8.0\X1XPortal.Providers.MercadoPlay.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.MercadoPlay\bin\$(Configuration)\net8.0\X1XPortal.Providers.MercadoPlay.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.Flow\bin\$(Configuration)\net8.0\X1XPortal.Providers.Flow.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.Flow\bin\$(Configuration)\net8.0\X1XPortal.Providers.Flow.dll')"
-          SkipUnchangedFiles="true" />
-    <Copy SourceFiles="X1XPortal.Providers.Portal\bin\$(Configuration)\net8.0\X1XPortal.Providers.Portal.dll"
-          DestinationFolder="$(OutDir)plugins"
-          Condition="Exists('X1XPortal.Providers.Portal\bin\$(Configuration)\net8.0\X1XPortal.Providers.Portal.dll')"
-          SkipUnchangedFiles="true" />
+  <!-- Copy provider plugin assemblies into plugins\ beside the exe (and into
+       the publish folder when publishing) -->
+  <Target Name="CopyProviderPlugins" AfterTargets="Build;Publish">
+    <ItemGroup>
+      <ProviderPlugin Include="X1XPortal.Providers.YouTube\bin\$(Configuration)\net8.0\X1XPortal.Providers.YouTube.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.CommunityIptv\bin\$(Configuration)\net8.0\X1XPortal.Providers.CommunityIptv.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.Socks5\bin\$(Configuration)\net8.0\X1XPortal.Providers.Socks5.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.PlutoTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.PlutoTV.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.Plex\bin\$(Configuration)\net8.0\X1XPortal.Providers.Plex.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.CineAr\bin\$(Configuration)\net8.0\X1XPortal.Providers.CineAr.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.CanelaTV\bin\$(Configuration)\net8.0\X1XPortal.Providers.CanelaTV.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.MercadoPlay\bin\$(Configuration)\net8.0\X1XPortal.Providers.MercadoPlay.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.Flow\bin\$(Configuration)\net8.0\X1XPortal.Providers.Flow.dll" />
+      <ProviderPlugin Include="X1XPortal.Providers.Portal\bin\$(Configuration)\net8.0\X1XPortal.Providers.Portal.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ProviderPlugin)" DestinationFolder="$(OutDir)plugins" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(ProviderPlugin)" DestinationFolder="$(PublishDir)plugins" SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

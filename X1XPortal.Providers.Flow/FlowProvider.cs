@@ -114,18 +114,43 @@ public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurablePr
         if (!_client.IsLoggedIn) return null;
         try
         {
-            using var doc = await _client.GetVodAsync(itemId, ct).ConfigureAwait(false);
-            if (doc is null) return null;
-            var root = doc.RootElement;
-            var title = FindString(root, "title", "name") ?? "";
-            var desc = FindString(root, "description", "synopsis");
+            JsonDocument? doc = null;
+            try { doc = await _client.GetVodAsync(itemId, ct).ConfigureAwait(false); }
+            catch { doc = null; }
+            string title = "";
+            string? desc = null;
+            if (doc is not null)
+            {
+                var root = doc.RootElement;
+                title = FindString(root, "title", "name") ?? "";
+                desc = FindString(root, "description", "synopsis");
+            }
+            doc?.Dispose();
+
+            // Enumerate the DASH rendition heights for the quality combo
+            // (best-effort: a failing PRM/contentSource call just leaves Auto).
+            var qualities = new List<ProviderQualityOption>();
+            try
+            {
+                var source = await _client.ContentSourceAsync(itemId, "VOD", "", ct).ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(source.ContentUrl))
+                {
+                    var heights = await _client.GetManifestHeightsAsync(source.ContentUrl, ct).ConfigureAwait(false);
+                    foreach (var h in heights)
+                        qualities.Add(new ProviderQualityOption($"{h}p (DASH)", h, 0, itemId));
+                }
+            }
+            catch { /* quality enumeration is best-effort */ }
+            if (qualities.Count == 0)
+                qualities.Add(new ProviderQualityOption("Auto (DASH)", 0, 0, itemId));
+
             return new ProviderContentDetails(
                 Title: title,
                 Author: null,
                 LengthSeconds: 0,
                 IsLive: false,
                 Description: desc,
-                Qualities: new[] { new ProviderQualityOption("Auto (DASH)", 0, 0, itemId) },
+                Qualities: qualities,
                 Audios: Array.Empty<ProviderAudioOption>(),
                 Subtitles: Array.Empty<ProviderSubtitleOption>(),
                 SkipSegments: Array.Empty<ProviderSkipSegment>());
@@ -144,13 +169,26 @@ public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurablePr
             var source = await _client.ContentSourceAsync(itemId, "VOD", "", ct).ConfigureAwait(false);
             if (string.IsNullOrEmpty(source.ContentUrl)) return null;
 
-            // Flow content is Widevine DASH: only playable through the CDM loopback.
-            if (WidevineCdmHost.TryCreate(out _) is not { } cdm) return null;
-            cdm.Dispose();
-            return null; // CDM playback wiring lives with the MercadoPlay DASH stack; Flow has no
-                          // independently verified manifest shape to target yet.
+            // Flow content is Widevine DASH: resolve it through the CDM loopback
+            // (same stack as MercadoPlay), falling back to the raw content URL.
+            var maxHeight = quality.Height > 0 ? quality.Height : 1080;
+            var resolved = await FlowDashCdm.ResolveAsync(_client, source, maxHeight, subtitle, ct).ConfigureAwait(false);
+            if (resolved is not null)
+                return FlowDashCdm.Start(_client, resolved);
+            return new PlainSession(source.ContentUrl, "Flow · DASH");
         }
         catch { return null; }
+    }
+
+    private sealed class PlainSession : ProviderPlaybackSession
+    {
+        public PlainSession(string url, string label) { PrimaryUrl = url; Label = label; }
+        public string PrimaryUrl { get; }
+        public string? SecondaryUrl => null;
+        public string Label { get; }
+        public bool IsLive => false;
+        public string? SubtitlePath => null;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private ProviderSearchHit MakeHit(FlowItem item, ProviderSearchKind kind) => new(

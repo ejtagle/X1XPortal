@@ -20,7 +20,7 @@ public sealed class WidevineCdmException : Exception
 /// three-step flow:
 /// <code>
 ///   byte[] challenge = cdm.Challenge(psshBox);   // send to the license server
-///   cdm.Update(licenseResponse);                 // keys loaded
+///   byte[]? next = cdm.Update(licenseResponse);  // keys loaded (loop while next != null)
 ///   byte[] clear = cdm.Decrypt(sample, kid, iv, subsamples);
 /// </code>
 /// Implementations must have a public parameterless constructor and may be
@@ -39,8 +39,14 @@ public interface IWidevineCdm : IDisposable
     /// content keys. Once this returns, <see cref="Decrypt"/> can decrypt
     /// samples for the KIDs covered by the license.</summary>
     /// <param name="licenseResponse">The raw license response body.</param>
+    /// <returns>The next challenge when the CDM emits a follow-up session
+    /// message (e.g. the license request that follows a certificate /
+    /// individualization round), or <see langword="null"/> when no further
+    /// round is pending. Callers should POST the returned challenge to the
+    /// license server and call <see cref="Update"/> again until it returns
+    /// null.</returns>
     /// <exception cref="WidevineCdmException">The license was rejected/invalid.</exception>
-    void Update(ReadOnlySpan<byte> licenseResponse);
+    byte[]? Update(ReadOnlySpan<byte> licenseResponse);
 
     /// <summary>Decrypts one CENC sample.</summary>
     /// <param name="sample">The encrypted sample bytes (whole sample).</param>

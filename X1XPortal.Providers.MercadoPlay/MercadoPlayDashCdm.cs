@@ -26,6 +26,9 @@ public static class MercadoPlayDashCdm
 {
     private const string WidevinePss = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
 
+    /// <summary>Optional trace hook (set by the host app / test harness).</summary>
+    public static Action<string>? Log;
+
     /// <summary>One selected track: loopback route index, template and key info.</summary>
     public sealed record TrackPlan(
         bool IsVideo,
@@ -67,27 +70,43 @@ public static class MercadoPlayDashCdm
         CancellationToken ct)
     {
         // 1. CDM module must be installed.
-        if (WidevineCdmHost.TryCreate(out _) is not { } cdm) return null;
+        if (WidevineCdmHost.TryCreate(out _) is not { } cdm) { Log?.Invoke("ResolveAsync: no CDM"); return null; }
+        Log?.Invoke($"ResolveAsync: CDM created ({(cdm is ChromeWidevineCdm cc ? cc.CdmVersion : "?")})");
+        if (Environment.GetEnvironmentVariable("X1X_CDM_WARMUP_MS") is { } warm && int.TryParse(warm, out var warmMs) && warmMs > 0)
+        {
+            Log?.Invoke($"ResolveAsync: VMP warm-up delay {warmMs} ms");
+            await Task.Delay(warmMs, ct).ConfigureAwait(false);
+        }
 
         try
         {
             // 2. Manifest → tracks.
             string mpdText;
             try { mpdText = await client.DownloadManifestAsync(manifestUrl, ct).ConfigureAwait(false); }
-            catch { cdm.Dispose(); return null; }
+            catch (Exception ex) { Log?.Invoke($"ResolveAsync: manifest download failed: {ex.Message}"); cdm.Dispose(); return null; }
+            Log?.Invoke($"ResolveAsync: manifest downloaded ({mpdText.Length} chars)");
+            try { var d = Path.Combine(AppContext.BaseDirectory, "cdm_dump"); Directory.CreateDirectory(d); File.WriteAllText(Path.Combine(d, "manifest.mpd"), mpdText); } catch { }
 
             var mpdBase = new Uri(manifestUrl).GetLeftPart(UriPartial.Authority);
             var tracks = DashMpd.ParseTracks(mpdText, mpdBase, maxHeight, out var audioTracks);
-            if (tracks is null) { cdm.Dispose(); return null; }
+            if (tracks is null) { Log?.Invoke("ResolveAsync: ParseTracks returned null"); cdm.Dispose(); return null; }
+            var video = tracks[0];
+            Log?.Invoke($"ResolveAsync: parsed {tracks.Count} video track(s), {audioTracks.Count} audio track(s)");
+            Log?.Invoke($"ResolveAsync: video track pssh={(video.PsshBase64 is null ? "null" : video.PsshBase64.Length + " b64 chars")} kid={FmtKid(video.Kid)}");
+            Log?.Invoke($"ResolveAsync: video init URL = {video.InitUrl}");
+            Log?.Invoke($"ResolveAsync: video media template = {video.MediaTemplate}");
 
             // 3. Video track: tenc from init + license.
-            var video = tracks[0];
             byte[] videoInit;
             try { videoInit = await client.DownloadAsync(video.InitUrl, ct).ConfigureAwait(false); }
-            catch { cdm.Dispose(); return null; }
+            catch (Exception ex) { Log?.Invoke($"ResolveAsync: video init download failed: {ex.Message}"); cdm.Dispose(); return null; }
+            Log?.Invoke($"ResolveAsync: video init downloaded ({videoInit.Length} bytes)");
+            try { var dd = Path.Combine(AppContext.BaseDirectory, "cdm_dump"); Directory.CreateDirectory(dd); File.WriteAllBytes(Path.Combine(dd, "video_init_orig.bin"), videoInit); } catch { }
             var videoTenc = TencInfo.Parse(videoInit);
             var videoKid = videoTenc?.Kid is { Length: 16 } k ? k : video.Kid;
             var videoEncrypted = videoTenc?.IsEncrypted ?? true;
+            Log?.Invoke($"ResolveAsync: video tenc parsed={(videoTenc is not null)} encrypted={videoEncrypted} kid={FmtKid(videoKid)} perSampleIv={videoTenc?.PerSampleIvSize} constIvLen={videoTenc?.ConstantIv.Length}");
+            Log?.Invoke($"ResolveAsync: video init first bytes: {Convert.ToHexString(videoInit.AsSpan(0, Math.Min(64, videoInit.Length)).ToArray())}");
             if (videoEncrypted)
             {
                 string? psshB64 = video.PsshBase64;
@@ -96,18 +115,87 @@ public static class MercadoPlayDashCdm
                     var pssh = FindPssh(videoInit, WidevinePss);
                     if (pssh is not null) psshB64 = Convert.ToBase64String(pssh);
                 }
-                if (psshB64 is null || string.IsNullOrEmpty(licenseUrl)) { cdm.Dispose(); return null; }
+                if (psshB64 is null || string.IsNullOrEmpty(licenseUrl)) { Log?.Invoke("ResolveAsync: no PSSH or no license URL"); cdm.Dispose(); return null; }
                 byte[] psshBox;
                 try { psshBox = Convert.FromBase64String(psshB64); }
-                catch { cdm.Dispose(); return null; }
+                catch (Exception ex) { Log?.Invoke($"ResolveAsync: PSSH base64 decode failed: {ex.Message}"); cdm.Dispose(); return null; }
                 byte[] challenge;
                 try { challenge = cdm.Challenge(psshBox); }
-                catch { cdm.Dispose(); return null; }
+                catch (Exception ex) { Log?.Invoke($"ResolveAsync: Challenge failed: {ex.Message}"); cdm.Dispose(); return null; }
+                Log?.Invoke($"ResolveAsync: challenge built ({challenge.Length} bytes)");
+                // dump raw challenge + license for protobuf analysis
+                try
+                {
+                    var dir = Path.Combine(AppContext.BaseDirectory, "cdm_dump");
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllBytes(Path.Combine(dir, "challenge.bin"), challenge);
+                    Log?.Invoke($"ResolveAsync: dumped challenge.bin ({challenge.Length}) to {dir}");
+                }
+                catch (Exception ex) { Log?.Invoke($"ResolveAsync: dump failed: {ex.Message}"); }
+
+                // The CDM may run several rounds: a certificate/individualization
+                // exchange first (a 2-byte 08 04 challenge), then the actual
+                // license request. Loop Update until the CDM has no follow-up.
                 byte[]? license = await client.FetchLicenseAsync(licenseUrl, licenseHeaders, challenge, ct).ConfigureAwait(false);
-                if (license is null) { cdm.Dispose(); return null; }
-                try { cdm.Update(license); }
-                catch { cdm.Dispose(); return null; }
+                if (license is null) { Log?.Invoke("ResolveAsync: license fetch returned null"); cdm.Dispose(); return null; }
+                Log?.Invoke($"ResolveAsync: license fetched ({license.Length} bytes) head={Convert.ToHexString(license.AsSpan(0, Math.Min(48, license.Length)).ToArray())}");
+                var round = 0;
+                byte[]? next;
+                while (true)
+                {
+                    round++;
+                    Log?.Invoke($"ResolveAsync: round {round} — calling Cdm.Update ({license.Length} bytes)");
+                    try { next = cdm.Update(license); }
+                    catch (Exception ex) { Log?.Invoke($"ResolveAsync: Update failed (round {round}): {ex.Message}"); cdm.Dispose(); return null; }
+                    Log?.Invoke($"ResolveAsync: round {round} — Cdm.Update returned {(next is null ? "null (done)" : next.Length + " bytes")}");
+                    try
+                    {
+                        var dir = Path.Combine(AppContext.BaseDirectory, "cdm_dump");
+                        Directory.CreateDirectory(dir);
+                        File.WriteAllBytes(Path.Combine(dir, $"license_round{round}.bin"), license);
+                        if (next is not null) File.WriteAllBytes(Path.Combine(dir, $"challenge_round{round + 1}.bin"), next);
+                    }
+                    catch { /* best effort */ }
+                    if (next is null) break;
+                    Log?.Invoke($"ResolveAsync: round {round} done, follow-up challenge ({next.Length} bytes)");
+                    license = await client.FetchLicenseAsync(licenseUrl, licenseHeaders, next, ct).ConfigureAwait(false);
+                    if (license is null) { Log?.Invoke($"ResolveAsync: license fetch returned null (round {round + 1})"); cdm.Dispose(); return null; }
+                    Log?.Invoke($"ResolveAsync: license fetched ({license.Length} bytes) head={Convert.ToHexString(license.AsSpan(0, Math.Min(48, license.Length)).ToArray())}");
+                }
+                Log?.Invoke($"ResolveAsync: license applied, keys loaded ({round} round(s))");
             }
+
+            // Some services (DRMToday-style) issue several content keys whose IDs
+            // only match *some* of the video AdaptationSets. E.g. MercadoPlay's
+            // manifest has a 1080/720 AS with a KID absent from the license and a
+            // 480..144 AS whose KID matches the "SD" key. Pick the candidate whose
+            // KID actually has a usable key in this license.
+            if (tracks.Count > 1)
+            {
+                var usable = (cdm as ChromeWidevineCdm)?.UsableKeyIds;
+                if (usable is { Count: > 0 })
+                {
+                    bool HasKey(MercadoPlayDashCdm.TrackPlan t) =>
+                        t.Kid is { Length: 16 } k && usable.Any(u => u.AsSpan().SequenceEqual(k));
+                    if (!HasKey(video))
+                    {
+                        var alt = tracks.FirstOrDefault(HasKey);
+                        if (alt is not null)
+                        {
+                            Log?.Invoke($"ResolveAsync: video KID {FmtKid(video.Kid)} has no usable key; switching to candidate KID {FmtKid(alt.Kid)}");
+                            video = alt;
+                            try { videoInit = await client.DownloadAsync(video.InitUrl, ct).ConfigureAwait(false); }
+                            catch (Exception ex) { Log?.Invoke($"ResolveAsync: alternate video init download failed: {ex.Message}"); cdm.Dispose(); return null; }
+                            videoTenc = TencInfo.Parse(videoInit);
+                            videoKid = videoTenc?.Kid is { Length: 16 } k2 ? k2 : video.Kid;
+                            videoEncrypted = videoTenc?.IsEncrypted ?? true;
+                            Log?.Invoke($"ResolveAsync: switched video: init {videoInit.Length} bytes kid={FmtKid(videoKid)} perSampleIv={videoTenc?.PerSampleIvSize}");
+                        }
+                        else Log?.Invoke("ResolveAsync: no video candidate has a usable license key");
+                    }
+                }
+            }
+
             var videoPlan = video with
             {
                 Kid = videoKid,
@@ -123,7 +211,7 @@ public static class MercadoPlayDashCdm
                 var at = audioTracks[i];
                 byte[] init;
                 try { init = await client.DownloadAsync(at.InitUrl, ct).ConfigureAwait(false); }
-                catch { cdm.Dispose(); return null; }
+                catch (Exception ex) { Log?.Invoke($"ResolveAsync: audio init download failed ({at.Lang}): {ex.Message}"); cdm.Dispose(); return null; }
                 var tenc = TencInfo.Parse(init);
                 if (tenc?.Kid is { Length: 16 } ak) at = at with { Kid = ak };
                 audioPlans.Add(at with
@@ -132,6 +220,7 @@ public static class MercadoPlayDashCdm
                     ConstantIv = tenc?.ConstantIv ?? at.ConstantIv,
                 });
                 audioInits[i] = ConvertInitToClear(init);
+                Log?.Invoke($"ResolveAsync: audio track {i} ({at.Lang}) init {init.Length} bytes, tenc={(tenc is not null)}");
             }
             var selectedAudio = audioPlans.FindIndex(p =>
                 string.Equals(p.Lang, "es", StringComparison.OrdinalIgnoreCase));
@@ -145,6 +234,7 @@ public static class MercadoPlayDashCdm
                 DashMpd.Synthesize(mpdText, new[] { videoPlan }, audioPlans, mpdBase),
                 licenseUrl,
                 licenseHeaders);
+            Log?.Invoke($"ResolveAsync: plan built ({plan.SynthesizedMpd.Length} chars MPD, {audioPlans.Count} audio)");
 
             // 5. Subtitle → temp VTT file.
             string? subtitlePath = null;
@@ -162,12 +252,19 @@ public static class MercadoPlayDashCdm
 
             return new Resolved(plan, videoInitClear, audioInits, cdm, subtitlePath);
         }
-        catch
+        catch (Exception ex)
         {
+            Log?.Invoke($"ResolveAsync: unexpected failure: {ex}");
             cdm.Dispose();
             return null;
         }
     }
+
+    private static string FmtKid(byte[]? kid) =>
+        kid is { Length: 16 } k ? Convert.ToHexString(k) : (kid is null ? "null" : $"len={kid.Length}");
+
+    internal static string TruncTag(string s) =>
+        s.Length <= 200 ? s : s[..200] + "…";
 
     /// <summary>Start the loopback server for a resolved plan and return the
     /// playback session.</summary>
@@ -178,11 +275,13 @@ public static class MercadoPlayDashCdm
         return new CdmSession(server.BaseUrl + "/manifest.mpd", server, resolved.SubtitlePath, label);
     }
 
-    /// <summary>Find the first pssh box whose system_id matches the hex string.</summary>
+    /// <summary>Find the first pssh box whose system_id matches the hex string.
+    /// systemHex may carry dashes (e.g. "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed").</summary>
     private static byte[]? FindPssh(byte[] data, string systemHex)
     {
+        var hex = systemHex.Replace("-", "");
         var sys = new byte[16];
-        for (var i = 0; i < 16; i++) sys[i] = Convert.ToByte(systemHex.Substring(i * 2, 2), 16);
+        for (var i = 0; i < 16; i++) sys[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
         for (var off = 0; off + 8 <= data.Length; off++)
         {
             if (!(data[off + 4] == (byte)'p' && data[off + 5] == (byte)'s' && data[off + 6] == (byte)'s' && data[off + 7] == (byte)'h'))
@@ -243,23 +342,32 @@ public static class MercadoPlayDashCdm
 
         // shrink the ancestor box sizes (moov, trak, stbl, stsd)
         var delta = entrySize - newEntrySize;
-        var moov = FindBox(result, 0, result.Length, "moov");
+        var moov = FindBoxType(result, 0, "moov");
         if (moov >= 0) ShrinkAncestors(result, moov, delta);
         return result;
     }
 
+    /// <summary>Scan for a box type without validating its (possibly stale,
+    /// stale = not yet shrunk) size field.</summary>
+    private static int FindBoxType(byte[] data, int from, string type)
+    {
+        var needle = Encoding.ASCII.GetBytes(type);
+        var idx = data.AsSpan(from).IndexOf(needle);
+        return idx < 0 ? -1 : from + idx - 4;
+    }
+
     private static void ShrinkAncestors(byte[] data, int rootOff, int delta)
     {
-        var moovSize = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(rootOff, 4));
-        var trak = FindBox(data, rootOff, rootOff + moovSize, "trak");
+        // The stale size fields are exactly what we are fixing, so locate the
+        // chain by type bytes only (FindBox would reject the oversized moov).
+        var trak = FindBoxType(data, rootOff + 8, "trak");
         if (trak < 0) return;
-        var trakSize = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(trak, 4));
-        var stbl = FindBox(data, trak, trak + trakSize, "stbl");
-        if (stbl < 0) return;
-        var stblSize = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(stbl, 4));
-        var stsd = FindBox(data, stbl, stbl + stblSize, "stsd");
+        var mdia = FindBoxType(data, trak + 8, "mdia");
+        var minf = mdia >= 0 ? FindBoxType(data, mdia + 8, "minf") : -1;
+        var stbl = minf >= 0 ? FindBoxType(data, minf + 8, "stbl") : -1;
+        var stsd = stbl >= 0 ? FindBoxType(data, stbl + 8, "stsd") : -1;
         if (stsd < 0) return;
-        foreach (var off in new[] { rootOff, trak, stbl, stsd })
+        foreach (var off in new[] { rootOff, trak, mdia, minf, stbl, stsd })
         {
             var size = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(off, 4));
             if (size >= delta) BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(off, 4), (uint)(size - delta));
@@ -292,8 +400,10 @@ public static class MercadoPlayDashCdm
             {
                 type = et; size = es;
                 // visual sample entry: 8-byte box header + 78 bytes fixed part;
-                // audio sample entry: 8-byte box header + 8 reserved + 8 sound header
-                childrenOffset = et == "encv" ? o + 8 + 78 : o + 8 + 8 + 8;
+                // audio sample entry: 8-byte box header + 28 bytes fixed part
+                // (8 reserved + channelcount 2 + samplesize 2 + pre_defined 2 +
+                //  reserved 2 + samplerate 4).
+                childrenOffset = et == "encv" ? o + 8 + 78 : o + 8 + 28;
                 return o;
             }
             o += es;
@@ -325,14 +435,72 @@ internal static class DashMpd
 {
     private const string WidevinePss = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed";
 
+    /// <summary>Resolves a relative URL against the DASH BaseURL chain. Each
+    /// BaseURL entry in the chain replaces the previous base (per the DASH
+    /// spec: a non-empty BaseURL overrides the inherited base), so the last
+    /// entry wins; an absolute entry resets to itself.</summary>
+    private static Uri Resolve(Uri chainBase, string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var abs)) return abs;
+        return new Uri(chainBase, url);
+    }
+
+    /// <summary>Reads the BaseURL entries inside an element body (the element's
+    /// own tag is not included). Returns the last non-empty entry, or null.</summary>
+    private static string? LastBaseUrl(string body)
+    {
+        string? last = null;
+        foreach (Match m in Regex.Matches(body, "<BaseURL[^>]*>([^<]*)</BaseURL>"))
+        {
+            var v = m.Groups[1].Value.Trim();
+            if (v.Length > 0) last = v;
+        }
+        return last;
+    }
+
     public static List<MercadoPlayDashCdm.TrackPlan>? ParseTracks(
         string mpdText, string mpdBase, int maxHeight, out List<MercadoPlayDashCdm.TrackPlan> audioTracks)
     {
         audioTracks = new List<MercadoPlayDashCdm.TrackPlan>();
+        var videoTracks = new List<MercadoPlayDashCdm.TrackPlan>();
+        // MPD-level BaseURL (before the first Period) seeds the chain.
+        var mpdBody = mpdText;
+        var firstPeriod = mpdText.IndexOf("<Period", StringComparison.Ordinal);
+        if (firstPeriod > 0) mpdBody = mpdText.Substring(0, firstPeriod);
+        var baseUrl = LastBaseUrl(mpdBody) ?? mpdBase;
+
         var periodMatches = Regex.Matches(mpdText, "<Period[^>]*>([\\s\\S]*?)</Period>");
+        if (MercadoPlayDashCdm.Log is not null)
+        {
+            var firstCp = mpdText.IndexOf("<ContentProtection", StringComparison.Ordinal);
+            MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] first Period @ {mpdText.IndexOf("<Period", StringComparison.Ordinal)}, first ContentProtection @ {firstCp}, total CP = {Regex.Matches(mpdText, "<ContentProtection").Count}, periodMatches = {periodMatches.Count}");
+            // which period contains the first CP?
+            for (var pi = 0; pi < periodMatches.Count; pi++)
+            {
+                var body = periodMatches[pi].Groups[1].Value;
+                var cpCount = Regex.Matches(body, "<ContentProtection").Count;
+                if (cpCount > 0)
+                {
+                    MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] period[{pi}] ({body.Length} chars) has {cpCount} CP(s)");
+                    break;
+                }
+            }
+            // dump period[0] structure: how many AdaptationSets, where are they
+            if (periodMatches.Count > 0)
+            {
+                var p0 = periodMatches[0].Groups[1].Value;
+                var asCount = Regex.Matches(p0, "<AdaptationSet").Count;
+                MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] period[0]: {asCount} AdaptationSet(s), {Regex.Matches(p0, "<ContentProtection").Count} CP(s)");
+                // show the first 600 chars of period[0]
+                MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] period[0] head: {MercadoPlayDashCdm.TruncTag(p0.Substring(0, Math.Min(600, p0.Length)))}");
+            }
+        }
         foreach (Match pm in periodMatches)
         {
             var period = pm.Groups[1].Value;
+            // Period-level BaseURL overrides the MPD-level base for this period.
+            var periodBase = LastBaseUrl(period) ?? baseUrl;
+
             var asMatches = Regex.Matches(period, "<AdaptationSet[^>]*>([\\s\\S]*?)</AdaptationSet>");
             foreach (Match asm in asMatches)
             {
@@ -342,11 +510,28 @@ internal static class DashMpd
                 var isAudio = asTag.Contains("mimeType=\"audio/", StringComparison.Ordinal);
                 if (!isVideo && !isAudio) continue;
 
+                // AdaptationSet-level BaseURL overrides the period base.
+                var asBase = LastBaseUrl(asBody) ?? periodBase;
+
                 var langM = Regex.Match(asTag, "lang=\"([^\"]+)\"");
                 var lang = langM.Success ? langM.Groups[1].Value : null;
 
                 string? kid = null, pssh = null;
+                // ContentProtection may live in the AdaptationSet or at the Period
+                // level (this CDN puts it at the Period level). Search the
+                // AdaptationSet body first, then fall back to the whole Period.
                 var cpMatches = Regex.Matches(asBody, "<ContentProtection[^>]*?(/>|>[\\s\\S]*?</ContentProtection>)");
+                if (cpMatches.Count == 0)
+                    cpMatches = Regex.Matches(period, "<ContentProtection[^>]*?(/>|>[\\s\\S]*?</ContentProtection>)");
+                if (isVideo) MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] video AdaptationSet: body={asBody.Length} chars, cpMatches={cpMatches.Count}, asTag={MercadoPlayDashCdm.TruncTag(asTag)}");
+                // SSAI manifests interleave clear ad periods with ContentProtection-free
+                // tracks and the DRM-protected main content. Only the protected
+                // adaptation sets can be played through the CDM; skip the clear ones.
+                if (cpMatches.Count == 0)
+                {
+                    if (isVideo) MercadoPlayDashCdm.Log?.Invoke("  [ParseTracks] skipping unprotected AdaptationSet (clear ad/period)");
+                    continue;
+                }
                 foreach (Match cp in cpMatches)
                 {
                     var cpText = cp.Value;
@@ -357,6 +542,28 @@ internal static class DashMpd
                         var psshM = Regex.Match(cpText, "<cenc:pssh[^>]*>([^<]+)</cenc:pssh>");
                         if (psshM.Success) pssh = psshM.Groups[1].Value.Trim();
                     }
+                }
+                if (isVideo) MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] after CP loop: kid={kid ?? "null"}, pssh={(pssh is null ? "null" : pssh.Length + " chars")}");
+                // If still no PSSH/KID, scan the WHOLE manifest for the first
+                // Widevine ContentProtection (some CDNs scatter CP across periods).
+                if (pssh is null && isVideo)
+                {
+                    var allCp = Regex.Matches(mpdText, "<ContentProtection[^>]*?(/>|>[\\s\\S]*?</ContentProtection>)");
+                    foreach (Match cp in allCp)
+                    {
+                        var cpText = cp.Value;
+                        if (kid is null)
+                        {
+                            var kidM = Regex.Match(cpText, "default_KID=\"([0-9a-fA-F-]+)\"");
+                            if (kidM.Success) kid = kidM.Groups[1].Value.Replace("-", "");
+                        }
+                        if (cpText.Contains(WidevinePss, StringComparison.Ordinal))
+                        {
+                            var psshM = Regex.Match(cpText, "<cenc:pssh[^>]*>([^<]+)</cenc:pssh>");
+                            if (psshM.Success) { pssh = psshM.Groups[1].Value.Trim(); break; }
+                        }
+                    }
+                    MercadoPlayDashCdm.Log?.Invoke($"  [ParseTracks] whole-manifest scan: kid={kid ?? "null"}, pssh={(pssh is null ? "null" : pssh.Length + " chars")}");
                 }
                 byte[]? kidBytes = null;
                 if (kid is { Length: 32 })
@@ -381,6 +588,9 @@ internal static class DashMpd
                 else if (repMatches.Count > 0) chosen = repMatches[0];
                 if (chosen is null) continue;
 
+                // Representation-level BaseURL overrides the adaptation base.
+                var repBase = LastBaseUrl(chosen.Value) ?? asBase;
+
                 var segTM = Regex.Match(chosen.Value, "<SegmentTemplate[^>]*?(/>|>[\\s\\S]*?</SegmentTemplate>)");
                 if (!segTM.Success) continue;
                 var initM = Regex.Match(segTM.Value, "initialization=\"([^\"]+)\"");
@@ -388,16 +598,24 @@ internal static class DashMpd
                 var startM = Regex.Match(segTM.Value, "startNumber=\"(\\d+)\"");
                 if (!initM.Success || !mediaM.Success) continue;
 
-                var initUrl = new Uri(new Uri(mpdBase), initM.Groups[1].Value).ToString();
+                var initUrl = Resolve(new Uri(repBase), initM.Groups[1].Value).ToString();
+                // Resolve the media template against the SAME base as the init
+                // (the representation BaseURL chain), not against the init URL:
+                // templates like "../<hash>/<hash>/index_...$Number$.mp4" would
+                // otherwise double the directory.
+                var mediaTemplate = Resolve(new Uri(repBase), mediaM.Groups[1].Value).ToString();
                 var plan = new MercadoPlayDashCdm.TrackPlan(
-                    isVideo, lang, initUrl, mediaM.Groups[1].Value,
+                    isVideo, lang, initUrl, mediaTemplate,
                     startM.Success ? int.Parse(startM.Groups[1].Value, CultureInfo.InvariantCulture) : 1,
                     kidBytes, pssh, 0, Array.Empty<byte>());
-                if (isVideo) return new List<MercadoPlayDashCdm.TrackPlan> { plan };
-                audioTracks.Add(plan);
+                if (isVideo) { videoTracks.Add(plan); continue; }
+                // SSAI repeats the same audio AdaptationSets in every protected
+                // period: keep only one plan per language/init URL.
+                if (!audioTracks.Any(a => a.Lang == plan.Lang && a.InitUrl == plan.InitUrl))
+                    audioTracks.Add(plan);
             }
         }
-        return null;
+        return videoTracks.Count > 0 ? videoTracks : null;
     }
 
     /// <summary>Synthesize the clear manifest: route every SegmentTemplate URL
@@ -414,18 +632,18 @@ internal static class DashMpd
             var initM = Regex.Match(seg, "initialization=\"([^\"]+)\"");
             if (initM.Success)
             {
-                var initUrl = new Uri(new Uri(mpdBase), initM.Groups[1].Value).ToString();
-                var route = videoPlans.FirstOrDefault(p => p.InitUrl == initUrl);
-                var isVideo = route is not null;
-                if (route is null) route = audioPlans.FirstOrDefault(p => p.InitUrl == initUrl);
-                if (route is not null)
+                // Match by the init file name: the templates are relative to the
+                // representation BaseURL chain which we don't carry through here.
+                var initVal = initM.Groups[1].Value;
+                var name = initVal.Substring(initVal.LastIndexOf('/') + 1);
+                var idx = -1;
+                for (var v = 0; v < videoPlans.Count; v++)
+                    if (videoPlans[v].InitUrl.EndsWith("/" + name, StringComparison.Ordinal)) { idx = v; break; }
+                if (idx < 0)
+                    for (var a = 0; a < audioPlans.Count; a++)
+                        if (audioPlans[a].InitUrl.EndsWith("/" + name, StringComparison.Ordinal)) { idx = 1 + a; break; }
+                if (idx >= 0)
                 {
-                    var idx = 0;
-                    if (!isVideo)
-                    {
-                        for (var ai = 0; ai < audioPlans.Count; ai++)
-                            if (audioPlans[ai].InitUrl == initUrl) { idx = 1 + ai; break; }
-                    }
                     seg = Regex.Replace(seg, "initialization=\"[^\"]+\"", $"initialization=\"/t/{idx}/init\"");
                     seg = Regex.Replace(seg, "media=\"[^\"]+\"", $"media=\"/t/{idx}/$Number$\"");
                 }
@@ -436,6 +654,22 @@ internal static class DashMpd
         sb.Append(mpdText, pos, mpdText.Length - pos);
         var result = sb.ToString();
         result = Regex.Replace(result, "<ContentProtection[^>]*?(/>|>[\\s\\S]*?</ContentProtection>)", "");
+        // Drop AdaptationSets we could not route through the loopback server
+        // (their KID has no usable license key, or subtitle tracks handled
+        // separately): the player must not pick them.
+        result = Regex.Replace(result, "<AdaptationSet[^>]*>[\\s\\S]*?</AdaptationSet>", mm =>
+            mm.Value.Contains("initialization=\"/t/", StringComparison.Ordinal) ? mm.Value : "");
+        // Strip BaseURL elements: the rewritten "/t/..." paths must resolve
+        // against the loopback manifest URL, not the original CDN BaseURL.
+        result = Regex.Replace(result, "<BaseURL[^>]*>[\\s\\S]*?</BaseURL>", "");
+        // Drop Period elements left without any AdaptationSet (the clear ad
+        // periods): players choke on empty leading periods.
+        result = Regex.Replace(result, "<Period[^>]*>[\\s\\S]*?</Period>",
+            pm => pm.Value.Contains("<AdaptationSet", StringComparison.Ordinal) ? pm.Value : "");
+        // Within the kept AdaptationSets, drop Representations that were not
+        // routed (different resolutions sharing the same AS, unrouteable subs).
+        result = Regex.Replace(result, "<Representation[^>]*?(/>|>[\\s\\S]*?</Representation>)", rm =>
+            rm.Value.Contains("/t/", StringComparison.Ordinal) ? rm.Value : "");
         return result;
     }
 }
@@ -459,8 +693,7 @@ internal sealed class TencInfo
             if (size < 22 || i + size > init.Length) continue;
             var version = init[i + 4];
             var o = i + 8;
-            if (version == 0) o += 1; // reserved
-            o += 2; // crypt + skip byte
+            o += 2; // reserved byte + (crypt/skip nibbles for v1, reserved for v0)
             var isEnc = init[o]; o += 1;
             var perIv = init[o]; o += 1;
             if (o + 16 > init.Length) continue;
@@ -688,17 +921,20 @@ internal sealed class DashLoopbackServer : IAsyncDisposable
         var sampleCount = sampleSizes.Count;
 
         // Parse a standard senc: sample_count(4) + per-sample
-        // [subsample_count(2) + n*(clear(4)+enc(4))]. Accept it only when
-        // every sample's encrypted span is a non-zero multiple of 16 and the
-        // encrypted bytes sum exactly to the trun sample size; anything else
-        // (MercadoPlay's live segments use a proprietary seig/sei scheme whose
-        // senc is not a valid subsample list) falls back to whole-sample CTR.
+        // senc entries are: [IV (8 bytes for version 0, 16 for version 1)]
+        // and, when flags & 2 (UseSubSampleEncryption), [subsample_count(2) +
+        // n*(clear(4)+enc(4))]. The per-sample IV comes from the senc itself
+        // when the track's per-sample IV size is non-zero.
         var sencSubs = new List<List<CencSubsample>>(sampleCount);
+        var sencIvs = new List<byte[]>(sampleCount);
         var sencValid = false;
         if (sencOff >= 0)
         {
             var sencSize = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sencOff, 4));
             var sencEnd = sencOff + sencSize;
+            var sencVersion = data[sencOff + 8];
+            var sencFlags = (data[sencOff + 9] << 16) | (data[sencOff + 10] << 8) | data[sencOff + 11];
+            var sencIvSize = sencVersion == 0 ? 8 : 16;
             var sp = sencOff + 12;
             if (sencOff + 12 <= sencEnd)
             {
@@ -708,27 +944,41 @@ internal sealed class DashLoopbackServer : IAsyncDisposable
                     var parsed = 0;
                     for (var i = 0; i < sencCount; i++)
                     {
-                        if (sp + 2 > sencEnd) break;
-                        var subCount = (int)BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(sp, 2)); sp += 2;
-                        var subs = new List<CencSubsample>(subCount);
-                        var encSum = 0L;
-                        for (var j = 0; j < subCount; j++)
+                        if (sp + sencIvSize > sencEnd) break;
+                        var iv = data.AsSpan(sp, sencIvSize).ToArray(); sp += sencIvSize;
+                        var subs = new List<CencSubsample>();
+                        long total = 0;
+                        if ((sencFlags & 2) != 0)
                         {
-                            if (sp + 8 > sencEnd) break;
-                            var clearLen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sp, 4)); sp += 4;
-                            var encLen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sp, 4)); sp += 4;
-                            encSum += encLen;
-                            if (encLen > 0 && encLen % 16 != 0) { encSum = -1; break; }
-                            subs.Add(new CencSubsample(clearLen, encLen));
+                            if (sp + 2 > sencEnd) break;
+                            var subCount = (int)BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(sp, 2)); sp += 2;
+                            for (var j = 0; j < subCount; j++)
+                            {
+                                if (sp + 6 > sencEnd) break;
+                                // senc SubsampleEncryption: BytesOfClearData is 16-bit,
+                                // BytesOfProtectedData is 32-bit.
+                                var clearLen = (int)BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(sp, 2)); sp += 2;
+                                var encLen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sp, 4)); sp += 4;
+                                total += clearLen + encLen;
+                                subs.Add(new CencSubsample(clearLen, encLen));
+                            }
                         }
-                        if (encSum <= 0 || encSum != sampleSizes[i]) break;
+                        else
+                        {
+                            subs.Add(new CencSubsample(0, sampleSizes[i]));
+                            total = sampleSizes[i];
+                        }
+                        if (total != sampleSizes[i]) break;
                         sencSubs.Add(subs);
+                        sencIvs.Add(iv);
                         parsed++;
                     }
                     sencValid = parsed == sampleCount;
                 }
             }
-            if (!sencValid) sencSubs.Clear();
+            if (!sencValid) { sencSubs.Clear(); sencIvs.Clear(); }
+            MercadoPlayDashCdm.Log?.Invoke($"  [senc] valid={sencValid} count={sampleCount} version={sencVersion} flags=0x{sencFlags:X} ivSize={sencIvSize}" +
+                (sencValid ? $" firstSubs={(sencSubs.Count > 0 ? sencSubs[0].Count : 0)} firstIv={Convert.ToHexString(sencIvs.Count > 0 ? sencIvs[0] : Array.Empty<byte>())}" : ""));
         }
 
         var kid = plan.Kid ?? Array.Empty<byte>();
@@ -741,14 +991,43 @@ internal sealed class DashLoopbackServer : IAsyncDisposable
                 ? sencSubs[i]
                 : new List<CencSubsample> { new(0, sampleSize) };
             var sampleNo = sampleBase + i;
-            var iv = BuildIv(plan, sampleNo);
-            var sample = data.AsSpan(cursor, sampleSize);
+            var iv = i < sencIvs.Count ? sencIvs[i] : BuildIv(plan, sampleNo);
+
+            // For CENC, feed the CDM only the concatenated encrypted bytes as one
+            // subsample block (see Kodi WVCencSingleSampleDecrypter: "CDM should
+            // get 1 block of encrypted data per sample, encrypted data from all
+            // subsamples should be formed into a contiguous block"). We put the
+            // clear bytes back ourselves after decrypting.
+            var cipherLen = 0;
+            foreach (var sub in subs) cipherLen += sub.EncryptedBytes;
+            if (cipherLen <= 0) { cursor += sampleSize; continue; }
+            var cipher = new byte[cipherLen];
+            var segs = new List<(int Off, int Len)>(subs.Count);
+            var p = cursor;
+            var cp = 0;
+            foreach (var sub in subs)
+            {
+                p += sub.ClearBytes;
+                if (sub.EncryptedBytes > 0)
+                {
+                    Array.Copy(data, p, cipher, cp, sub.EncryptedBytes);
+                    segs.Add((p, sub.EncryptedBytes));
+                    cp += sub.EncryptedBytes;
+                }
+                p += sub.EncryptedBytes;
+            }
+            // CENC CTR: the 8-byte per-sample IV is the leading half of the
+            // 16-byte counter block (zero-padded).
+            var iv16 = new byte[16];
+            Array.Copy(iv, 0, iv16, 0, Math.Min(iv.Length, 16));
             try
             {
-                var clear = _resolved.Cdm.Decrypt(sample, kid, iv, CollectionsMarshal.AsSpan(subs));
-                clear.CopyTo(data.AsMemory(cursor, sampleSize));
+                var clear = _resolved.Cdm.Decrypt(cipher, kid, iv16, new[] { new CencSubsample(0, cipherLen) });
+                var cl = 0;
+                foreach (var s in segs) { Array.Copy(clear, cl, data, s.Off, s.Len); cl += s.Len; }
+                if (i == 0) MercadoPlayDashCdm.Log?.Invoke($"  [decrypt] sample0 OK kid={Convert.ToHexString(kid)} subs={subs.Count} cipherLen={cipherLen} iv={Convert.ToHexString(iv)} out0={Convert.ToHexString(clear.AsSpan(0, Math.Min(16, clear.Length)).ToArray())}");
             }
-            catch { /* leave the sample as-is; player will fail on it */ }
+            catch (Exception ex) { if (i == 0) MercadoPlayDashCdm.Log?.Invoke($"  [decrypt] sample0 FAILED kid={Convert.ToHexString(kid)}: {ex.Message}"); }
             cursor += sampleSize;
         }
         return sampleCount;

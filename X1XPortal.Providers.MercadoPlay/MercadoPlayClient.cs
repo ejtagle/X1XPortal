@@ -537,6 +537,9 @@ public sealed class MercadoPlayClient : IDisposable
         catch { return Array.Empty<int>(); }
     }
 
+    /// <summary>Optional trace hook for license-request diagnostics.</summary>
+    public static Action<string>? Log;
+
     /// <summary>POST the CDM challenge to the license server with the given
     /// headers and return the raw license response (null on failure).</summary>
     public async Task<byte[]?> FetchLicenseAsync(string url, IReadOnlyDictionary<string, string> headers, byte[] challenge, CancellationToken ct)
@@ -552,10 +555,20 @@ public sealed class MercadoPlayClient : IDisposable
                 if (!string.Equals(k, "Content-Type", StringComparison.OrdinalIgnoreCase))
                     req.Headers.TryAddWithoutValidation(k, v);
             using var resp = await WebHttp.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
+            if (!resp.IsSuccessStatusCode)
+            {
+                var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var hdrs = string.Join(" | ", resp.Headers.Select(h => h.Key + "=" + string.Join(",", h.Value)));
+                Log?.Invoke($"FetchLicense: HTTP {(int)resp.StatusCode} {resp.ReasonPhrase} challenge={challenge.Length} headers=[{hdrs}] body={body[..Math.Min(500, body.Length)]}");
+                return null;
+            }
             return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"FetchLicense: exception challenge={challenge.Length}: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
     }
 
     public void Dispose() { }

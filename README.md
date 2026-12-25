@@ -145,20 +145,68 @@ Behaviour:
   to these community lists; the stream combo shows the raw URL so it can be
   copied elsewhere.
 
-## Widevine CDM module (optional)
+## Widevine CDM (DRM playback)
 
-The app ships no CDM and no keys. DRM-protected streams are decrypted through
-an external **Widevine CDM module** you supply: a managed .NET assembly named
-`widevine.dll` that implements the contract in
+DRM-protected streams (Widevine-encrypted DASH, e.g. MercadoPlay and Flow) are
+decrypted through a **Widevine CDM**. The app supports two sources, tried in
+order:
+
+1. **A managed .NET module** named `widevine.dll` that you supply (see below).
+2. **The browser's native CDM** — `widevinecdm.dll` shipped with Google Chrome
+   or Microsoft Edge. This is auto-discovered at runtime; no extra install is
+   needed if a Chromium browser is present. *Tools ▸ Widevine CDM…* shows which
+   CDM was found and where it lives; the status bar shows it at startup.
+
+### Browser native CDM (auto-discovered)
+
+`WidevineCdmHost` searches, newest version first:
+
+* `C:\Program Files\Google\Chrome\Application\<version>\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll`
+* `C:\Program Files (x86)\Google\Chrome\Application\…` and the Edge equivalents
+* `%LOCALAPPDATA%\Google\Chrome\User Data\WidevineCdm\…` (CDM downloaded by Chrome)
+
+The CDM is loaded with `LoadLibraryW` and driven exactly like Chromium does
+(mirrors `inputstream.adaptive`'s `WVCdmAdapter`):
+
+* **Module init** — `InitializeCdmModule_4()` once per process, after loading
+  `dxva2.dll` (Chromium's `cdm_module.cc` sequence).
+* **Instance** — `CreateCdmInstance(version, "com.widevine.alpha", …)` tries
+  interface versions 12 → 11 → 10 and picks the highest the CDM accepts.
+* **VMP host verification** — skipped by default (like Kodi's
+  inputstream.adaptive). Calling `VerifyCdmHost_0` from a custom .NET host makes
+  the CDM report `PLATFORM_TAMPERED` (the running exe is not a VMP-signed Chrome
+  binary) and DRMToday answers the license request with HTTP 403 /
+  `x-dt-resp-code 10001`. Set `X1X_ENABLE_VMP=1` to try it anyway.
+* **Session flow** — `Initialize(false,false,false)` → wait `OnInitialized` →
+  `CreateSessionAndGenerateRequest` (PSSH) → `OnSessionMessage` (challenge) →
+  POST to the license server → `UpdateSession` (license, possibly several
+  certificate round-trips) → `Decrypt` per sample. Each playback session gets a
+  fresh CDM instance, and all CDM calls run on one dedicated thread.
+* **CENC decryption** — `senc`-driven subsample map (`clear` 16-bit + protected
+  32-bit) and 8/16-byte per-sample IV; for CENC the CDM is fed the concatenated
+  encrypted bytes as one subsample block (the Kodi `WVCencSingleSampleDecrypter`
+  approach) and the clear bytes are spliced back afterwards.
+* **SSAI + per-track keys** — MercadoPlay interleaves clear ad periods with
+  protected content; the parser picks a protected period. DRMToday-style
+  licenses can carry keys whose IDs only match some video AdaptationSets (e.g.
+  the 480p/360p/… AS matches the "SD" key while the 1080p AS KID is absent), so
+  after `Update` the track whose KID is actually usable is chosen automatically.
+  The synthesized manifest routes only those tracks through the loopback server
+  (`/t/<n>/init`, `/t/<n>/<segmentNumber>`) and drops clear-ad periods,
+  unrouted AdaptationSets/Representations and `<BaseURL>` elements.
+
+### Managed module (optional, overrides the browser CDM)
+
+A managed .NET assembly named `widevine.dll` implementing
 `X1XPortal.Abstractions/IWidevineCdm.cs`:
 
 ```csharp
 public interface IWidevineCdm : IDisposable
 {
-    byte[] Challenge(ReadOnlySpan<byte> psshBox);        // → POST to the license server
-    void   Update(ReadOnlySpan<byte> licenseResponse);   // ← license accepted, keys loaded
-    byte[] Decrypt(ReadOnlySpan<byte> sample, ReadOnlySpan<byte> keyId,
-                   ReadOnlySpan<byte> iv, ReadOnlySpan<CencSubsample> subsamples);
+    byte[]  Challenge(ReadOnlySpan<byte> psshBox);        // → POST to the license server
+    byte[]? Update(ReadOnlySpan<byte> licenseResponse);   // follow-up challenge, or null when done
+    byte[]  Decrypt(ReadOnlySpan<byte> sample, ReadOnlySpan<byte> keyId,
+                    ReadOnlySpan<byte> iv, ReadOnlySpan<CencSubsample> subsamples);
 }
 ```
 
@@ -177,35 +225,61 @@ parameterless constructor. Drop the assembly at `plugins\widevine\widevine.dll`
 (or `plugins\widevine.dll`, or next to the exe). `WidevineCdmHost.TryCreate(out
 var error)` loads it dynamically into its own `AssemblyLoadContext` (the
 contract assembly is unified with the host's) and creates a fresh CDM per
-playback session; `WidevineCdmHost.IsAvailable()` tells whether a module is
-installed. If the module is missing or broken, `TryCreate` returns null with an
+playback session; `WidevineCdmHost.IsAvailable()` tells whether a CDM is
+available. If the module is missing or broken, `TryCreate` returns null with an
 error message and nothing else in the app is affected.
+
+### Test harness
+
+`tools\CdmTest` exercises the whole path against the installed browser CDM:
+discovery, module init, instance creation, a synthesized Widevine PSSH →
+challenge bytes, and a synthetic decrypt. Run:
+
+```
+dotnet run --project tools\CdmTest
+```
 
 ## Project layout
 
 ```
 X1XPortalClient/
 ├── Program.cs                  entry point
-├── Crypto/PortalCrypto.cs      3DES-ECB wire crypto (verified against the original)
-├── DeviceIdentity.cs           synthetic device profile (FocuzIdentityHelper port)
-├── Portal/
-│   ├── PortalClient.cs          HTTP stack: encryption, headers, failover, endpoints
-│   ├── PortalModels.cs          request/response beans
-│   ├── Session.cs               userId / userToken / portalCode session state
-│   ├── CommunityIptv.cs          world_ip_tv + iptv-org fetch, dedupe, disk cache
-│   ├── M3uEntry.cs               extended-M3U parser (EXTINF attrs, EXTVLCOPT headers)
-│   └── CountryNames.cs           alpha-2 → CLDR country names (category source)
-├── PlaybackResolver.cs          CDN matching + candidate URL builder
-├── VlcLauncher.cs               VLC discovery + launch
 ├── AppSettings.cs               %APPDATA% persistence
+├── PlayerLauncher.cs            mpv / VLC launch (per-player options)
+├── MpvLauncher.cs / VlcLauncher.cs
+├── Playback/                    per-playback SOCKS5 proxy + WireGuard tunnel
+│   ├── Socks5ProxyServer.cs
+│   ├── PlaybackProxySession.cs
+│   ├── PlaybackProxies.cs
+│   └── WireGuardTunnel.cs
+├── Relay/                       local HLS/media proxy (header injection, manifest rewrite)
+│   ├── MediaProxy.cs
+│   └── HlsManifest.cs
+├── UI/
+│   ├── BootstrapForm.cs         anonymous-first boot → MainForm
+│   ├── MainForm.cs              tabs: Live TV / Movies & Series / Search / Guide
+│   ├── MainForm.Details.cs      details panel + playback selection
+│   ├── MainForm.Providers.cs    provider wiring (search, play, credentials)
+│   ├── MainForm.Guide.cs        EPG tab
+│   ├── EpgService.cs / EpgGrid.cs
+│   ├── ProviderLoginDialog.cs / ProxySettingsDialog.cs
+│   ├── FlagImage.cs / LanguageFlag.cs / CountryFlag.cs / SourceIcons.cs
+│   ├── ImageLoader.cs / ListCache.cs / SubtitleHttp.cs
+│   └── PlayerLauncher.cs        (see root)
+├── X1XPortal.Abstractions/      contracts shared by app + plugins
+│   ├── IWidevineCdm.cs           CDM contract (Challenge / Update / Decrypt)
+│   ├── WidevineCdmHost.cs        CDM discovery: managed module + browser native CDM
+│   ├── Widevine/
+│   │   ├── ChromeCdmAbi.cs       managed port of Chromium's CDM ABI (vtables, buffers)
+│   │   └── ChromeWidevineCdm.cs  IWidevineCdm over the native widevinecdm.dll
+│   ├── IContentProvider.cs / ProviderHost.cs   provider plugin architecture
+│   ├── IPortalBackend.cs / PortalHost.cs       portal backend plugin
+│   └── …                        models, session, crypto, cache
+├── X1XPortal.Providers.*/       provider plugins (Portal, MercadoPlay, Flow, …)
+├── ThirdParty/TqkLibrary.VpnClient/  vendored WireGuard client
+├── tools/CdmTest/               console harness: CDM load/init/challenge/decrypt
 ├── Gfx/flags/                   country flag PNGs — embedded into the exe at build time
-└── UI/
-    ├── LoginForm.cs             sign-in
-    ├── MainForm.cs              tabs: Live TV / Movies & Series / Search
-    ├── MainForm.Details.cs      details panel + playback selection
-    ├── FlagImage.cs             embedded flag bitmaps (country/language → flag)
-    ├── ImageLoader.cs           poster cache
-    └── SubtitleHttp.cs          subtitle downloads
+└── native/nsig.dll              QuickJS n-sig solver (YouTube provider)
 ```
 
 See **X1X_Portal_API_Reference.docx** for the full server API documentation.

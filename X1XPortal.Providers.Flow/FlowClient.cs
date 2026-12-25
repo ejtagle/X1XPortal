@@ -257,6 +257,21 @@ public sealed class FlowClient : IDisposable
         return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>Parse the video representation heights (p) from a DASH MPD,
+    /// descending and de-duplicated. Empty when none are found.</summary>
+    public async Task<IReadOnlyList<int>> GetManifestHeightsAsync(string manifestUrl, CancellationToken ct)
+    {
+        try
+        {
+            var mpd = await DownloadManifestAsync(manifestUrl, ct).ConfigureAwait(false);
+            var heights = new SortedSet<int>();
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(mpd, "<Representation[^>]*height=\"(\\d+)\""))
+                if (int.TryParse(m.Groups[1].Value, out var h) && h > 0) heights.Add(h);
+            return heights.OrderByDescending(x => x).ToList();
+        }
+        catch { return Array.Empty<int>(); }
+    }
+
     /// <summary>POST a Widevine challenge to the license server, returning the license blob.</summary>
     public async Task<byte[]?> FetchLicenseAsync(string url, IReadOnlyDictionary<string, string> headers, byte[] challenge, CancellationToken ct)
     {
