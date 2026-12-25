@@ -9,6 +9,12 @@ Two ways now work:
    ImageBaseAddress/ImagePathName → chrome.exe, fake GetHandleVerifier →
    VmpData 2213, chain [2,0], current_process_file_index 0 → field 10 = 5 (§9.9).
 
+This is now integrated in the .NET app: `native/x1xwvforge.dll` (C++ host with
+the forge) + managed `ForgedWidevineCdm` (IWidevineCdm), chosen by
+`WidevineCdmHost.TryCreate`.  Tested end-to-end: `tools/ForgedCdmTest` and
+`tools/CdmTest real` (MercadoPlay: licence 985 B field 10 = 5, decrypt OK). See
+§9.10.
+
 The investigation of HOW the CDM computes the VmpData call chain is in §9
 (CSBT is Chromium's handle-verifier stack tracking, not the chain; imported
 unwind APIs are never called; the exact internal walker is not fully reverse
@@ -540,6 +546,50 @@ Also ⇒ the VmpData `call_chain_file_indexes` is derived from the actual call
 stack (module sequence; unwinding further past our synthetic chrome.exe frame
 gives the extra empty/vmpnative entries), and `current_process_file_index`
 comes from the process image (PEB) — the two things the server needs for 5.
+
+### 9.10 Integration in the .NET application — native x1xwvforge.dll + ForgedWidevineCdm
+
+The forgery needs direct memory work that is natural in C++ (PEB read/write via
+GS, IAT patching, writing executable code caves, hand-built CDM/Host vtables).
+It is not *impossible* from .NET (P/Invoke can VirtualProtect/WriteProcessMemory
+and Marshal.Write the same fields), but a native DLL is the practical way and
+what we did:
+
+* `native/x1xwvforge.cpp` → built `native/x1xwvforge.dll` (x64):
+  `cl /LD /O2 /EHsc /std:c++17 x1xwvforge.cpp /Fe:x1xwvforge.dll`.
+  It is a complete CDM host (Host_11 19-slot vtable, cdm::Buffer, timers,
+  session, Decrypt with InputBuffer_2/DecryptedBlock) + the §9.9 forge:
+  LoadLibraryEx chrome.exe image, caves[0]/caves[5] trampolines, PEB
+  ImageBaseAddress/ImagePathName → chrome.exe, IAT GetProcAddress hook →
+  fake ScopedHandleVerifier.
+  C API: `x1xwv_create(cdmPath, exe, dll, exeSig, dllSig)`,
+  `x1xwv_challenge`, `x1xwv_update`, `x1xwv_decrypt`, `x1xwv_free`,
+  `x1xwv_destroy`, `x1xwv_key_count`, `x1xwv_usable_key_count/…_key`,
+  `x1xwv_last_error`, `x1xwv_restore_peb`.
+  Log: `%TEMP%\x1xwvforge.log`.
+* `X1XPortal.Abstractions/Widevine/ForgedWidevineCdm.cs` — `IWidevineCdm`
+  over that DLL (Challenge / Update / Decrypt / Dispose; `UsableKeyIds`,
+  `KeyCount`).
+* `X1XPortal.Abstractions/WidevineCdmHost.cs` `TryCreate`: for an installed
+  Chrome/Edge CDM it tries `ForgedWidevineCdm` first and falls back to the
+  plain managed `ChromeWidevineCdm` if the native DLL is missing.
+* `X1XPortalClient.csproj` copies `native\x1xwvforge.dll` beside the exe.
+* `MercadoPlayDashCdm` uses UsableKeyIds from both CDM types (switch).
+
+**Important:** the PEB patch must stay in place — the CDM re-reads the process
+image when it builds the licence request.  Restoring the PEB right after
+Initialize made field 10 fall back to 1.  It stays forged for the process
+lifetime (or until `x1xwv_restore_peb()` is called).
+
+Tests (`tools/ForgedCdmTest`, `tools/CdmTest`):
+* `dotnet run --project tools\ForgedCdmTest -c Release` →
+  TryCreate → ForgedWidevineCdm; Challenge 2 B → proxy 716 B → Update →
+  4268 B challenge → proxy 1646 B → Update null; KeyCount=8,
+  UsableKeyIds=8; **licence field 10 = 5**; Decrypt(usable KID) → 64 B
+  changed=True; Decrypt(random KID) → clean status 2 (kNoKey).  PASS.
+* `tools\CdmTest.exe real` (MercadoPlay, DRMToday): keys loaded (2 rounds),
+  **round 2 licence 985 B field10=5**, SD KID selected via UsableKeyIds,
+  sample decrypts OK (video 82453C8B… / audio 031CFAEF…).
 
 ## 10. Files / quick reference (env flags of the native tools)
 

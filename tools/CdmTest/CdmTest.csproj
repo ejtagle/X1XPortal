@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
     <ProjectReference Include="..\..\X1XPortal.Providers.MercadoPlay\X1XPortal.Providers.MercadoPlay.csproj" />
+    <None Include="..\..\native\x1xwvforge.dll" Link="x1xwvforge.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

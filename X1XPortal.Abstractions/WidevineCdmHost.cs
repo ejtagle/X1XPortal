@@ -85,6 +85,22 @@ public static class WidevineCdmHost
         var chromeCdm = FindChromeCdm();
         if (chromeCdm is not null)
         {
+            // 2a. Forged VMP host (native x1xwvforge.dll): the CDM runs in a
+            //     forged environment (chrome.exe image mapped in-process, code-cave
+            //     trampolines, PEB image fields -> chrome.exe, fake GetHandleVerifier)
+            //     so the licence carries field 10 = 5 (verified host).
+            //     Falls back to the plain managed host when the DLL is missing.
+            try
+            {
+                var forged = new ForgedWidevineCdm(chromeCdm);
+                error = null;
+                return forged;
+            }
+            catch (Exception ex)
+            {
+                err = $"forged widevine host: {ex.GetBaseException().Message}";
+            }
+
             try
             {
                 var cdm = new ChromeWidevineCdm(chromeCdm);

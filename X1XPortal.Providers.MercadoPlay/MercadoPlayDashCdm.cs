@@ -172,7 +172,12 @@ public static class MercadoPlayDashCdm
             // KID actually has a usable key in this license.
             if (tracks.Count > 1)
             {
-                var usable = (cdm as ChromeWidevineCdm)?.UsableKeyIds;
+                IReadOnlyList<byte[]>? usable = cdm switch
+                {
+                    ChromeWidevineCdm c => c.UsableKeyIds,
+                    ForgedWidevineCdm f => f.UsableKeyIds,
+                    _ => null,
+                };
                 if (usable is { Count: > 0 })
                 {
                     bool HasKey(MercadoPlayDashCdm.TrackPlan t) =>

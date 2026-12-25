@@ -50,6 +50,18 @@
     </None>
   </ItemGroup>
 
+  <!-- Widevine forged VMP host: native x1xwvforge.dll (C++ CDM host that maps
+       chrome.exe's image in-process, installs code-cave trampolines, points the
+       PEB image fields at chrome.exe and supplies a fake GetHandleVerifier) so
+       the licence gets field 10 = 5. Loaded by ForgedWidevineCdm; optional
+       (falls back to the plain managed ChromeWidevineCdm). -->
+  <ItemGroup>
+    <None Include="native\x1xwvforge.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>x1xwvforge.dll</Link>
+    </None>
+  </ItemGroup>
+
   <!-- Provider plugin architecture: the app only references the contracts
        (X1XPortal.Abstractions). Provider implementations AND the portal backend
        are built as separate assemblies and dropped into plugins\ — discovered

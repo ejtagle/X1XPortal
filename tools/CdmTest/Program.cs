@@ -289,6 +289,7 @@ internal static class Program
                 if (follow is null) break;
                 nxt = await client.FetchLicenseAsync(licUrl2, web.LicenseHeaders, follow, CancellationToken.None);
                 if (nxt is null) { Console.WriteLine($"round {r + 1}: license fetch null"); break; }
+                Console.WriteLine($"round {r + 1}: license {nxt.Length} bytes field10={LicenceField10(nxt)}");
             }
         }
 
@@ -483,6 +484,35 @@ internal static class Program
     }
 
     // ─────────────────────────── helpers ───────────────────────────
+
+    // License.platform_verification_status (field 10) inside SignedMessage.msg (field 2).
+    private static int? LicenceField10(byte[] licence)
+    {
+        static long Varint(byte[] b, ref int p)
+        {
+            long r = 0; int s = 0;
+            while (true) { var x = b[p++]; r |= (long)(x & 0x7f) << s; if ((x & 0x80) == 0) return r; s += 7; }
+        }
+        byte[]? msg = null;
+        int p = 0;
+        while (p < licence.Length)
+        {
+            var t = Varint(licence, ref p); var f = (int)(t >> 3); var w = (int)(t & 7);
+            if (w == 0) Varint(licence, ref p);
+            else if (w == 2) { var l = (int)Varint(licence, ref p); if (f == 2) msg = licence.AsSpan(p, l).ToArray(); p += l; }
+            else break;
+        }
+        if (msg is null) return null;
+        p = 0;
+        while (p < msg.Length)
+        {
+            var t = Varint(msg, ref p); var f = (int)(t >> 3); var w = (int)(t & 7);
+            if (w == 0) { var v = Varint(msg, ref p); if (f == 10) return (int)v; }
+            else if (w == 2) { var l = (int)Varint(msg, ref p); p += l; }
+            else break;
+        }
+        return null;
+    }
 
     private static string FmtKid(byte[]? kid) =>
         kid is { Length: 16 } k ? Convert.ToHexString(k) : (kid is null ? "null" : $"len={kid.Length}");
