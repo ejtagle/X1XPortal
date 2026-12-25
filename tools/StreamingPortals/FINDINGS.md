@@ -826,3 +826,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * All tv_otp pre-handshake steps are now replicated; difference left is the
   real Widevine system id in the ESN (random sid used) / the Widevine key
   exchange path itself (tv_otp always uses Widevine cdmkeyresponse, not RSA).
+
+## Round 29 — Disney+ search-result thumbnails
+
+* Search hit `image.tile` is a map of aspect ratios → `video.default.url`
+  (e.g. "0.67" portrait 724×1080, "1.78" landscape 1920×1080, "1.33" 1440×1080),
+  URLs like `https://prod-ripcut-delivery.disney-plus.net/v1/variant/disney/<masterId>`.
+  Direct GET → 200, image/png, 2.1 MB (query params such as ?format=webp&width=400
+  are ignored, still PNG 2.1 MB).
+* `DisneyPlusProvider.SearchAsync` now sets `ProviderSearchHit.ThumbnailUrl` from
+  tile ratio "0.67" → fallback "1.78" → "1.33". Live: SearchAsync("moana") first
+  hit Moana has thumb …/DF8A7655…EBA12.

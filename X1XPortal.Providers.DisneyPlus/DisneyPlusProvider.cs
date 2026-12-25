@@ -284,11 +284,27 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                                 ? pt.GetString() : null;
                             long ms = 0;
                             if (hit.TryGetProperty("runtimeMillis", out var rm) && rm.TryGetInt64(out var rms)) ms = rms;
+                            string? poster = null;
+                            if (hit.TryGetProperty("image", out var img) &&
+                                img.TryGetProperty("tile", out var tile) && tile.ValueKind == JsonValueKind.Object)
+                            {
+                                foreach (var ratio in new[] { "0.67", "1.78", "1.33" })
+                                {
+                                    if (!tile.TryGetProperty(ratio, out var r)) continue;
+                                    if (r.TryGetProperty("video", out var v) &&
+                                        v.TryGetProperty("default", out var d) &&
+                                        d.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
+                                    {
+                                        poster = u.GetString();
+                                        break;
+                                    }
+                                }
+                            }
                             list.Add(new ProviderSearchHit(
                                 ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
                                 ItemId: "entity-" + id, Title: title, Subtitle: null,
                                 DurationText: ms > 0 ? TimeSpan.FromMilliseconds(ms).ToString(@"h\:mm") : null,
-                                ExtraText: kind, ThumbnailUrl: null));
+                                ExtraText: kind, ThumbnailUrl: poster));
                             lock (_searchHits) _searchHits["entity-" + id] = (title, ms);
                         }
                     }
