@@ -837,3 +837,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * `DisneyPlusProvider.SearchAsync` now sets `ProviderSearchHit.ThumbnailUrl` from
   tile ratio "0.67" → fallback "1.78" → "1.33". Live: SearchAsync("moana") first
   hit Moana has thumb …/DF8A7655…EBA12.
+
+## Round 30 — Disney+ getPage mapping: more ref-id variants tried (none work)
+
+* getPage v6 still `{"data":{}}` for 10 further combos:
+  refId `entity-<contentId>`, `entity-<mediaId>` (type entity);
+  refIdType entityId/deeplink/deeplinkId/contentId with contentId;
+  refIdType family/encodedFamilyId with encodedFamilyId 70GoJHflgHH9.
+  All HTTP 200 with empty data.
+* → the content getPage route does not accept search-hit ids; details for search
+  hits stay at the cached title/runtime fallback. Proper synopsis would need a
+  real explore page id/source API.
