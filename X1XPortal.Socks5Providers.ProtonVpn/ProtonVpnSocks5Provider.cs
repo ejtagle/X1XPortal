@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using X1XPortalClient.Abstractions;
 
@@ -33,16 +34,33 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
 
     private ProxyConfig? _proxy;
     private string? _token;
+    private string? _uid;
+    private string? _refreshToken;
+    private string? _accessToken;
+    private DateTimeOffset _tokenExpiry = DateTimeOffset.MinValue;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly List<Logical> _logicals = new();
+    private sealed record Logical(string Country, string Name, string Id, string EntryIp, string PubKey, int Tier, int Features);
 
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
 
-    public IReadOnlyList<string> SupportedCountries => Array.Empty<string>();
+    public IReadOnlyList<string> SupportedCountries =>
+        _logicals.Select(l => l.Country).Where(c => c.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-    public Task<IReadOnlyList<Socks5Server>> GetServersAsync(string country, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<Socks5Server>>(Array.Empty<Socks5Server>());
+    public async Task<IReadOnlyList<Socks5Server>> GetServersAsync(string country, CancellationToken ct = default)
+    {
+        var all = await GetServersAsync(ct).ConfigureAwait(false);
+        return all.Where(s => string.Equals(s.Country, country, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
 
-    public Task<IReadOnlyList<Socks5Server>> GetServersAsync(CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<Socks5Server>>(Array.Empty<Socks5Server>());
+    public async Task<IReadOnlyList<Socks5Server>> GetServersAsync(CancellationToken ct = default)
+    {
+        try { await FetchLogicalServersAsync(ct).ConfigureAwait(false); }
+        catch { }
+        // WireGuard config generation needs the certificate registration step —
+        // until that is wired up the logicals only feed SupportedCountries.
+        return Array.Empty<Socks5Server>();
+    }
 
     // ── IAuthConfigurable ──
 
@@ -52,7 +70,88 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
     public Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
     {
         _token = string.IsNullOrWhiteSpace(credentials.Token) ? null : credentials.Token;
-        return Task.FromResult(true);
+        _uid = _refreshToken = _accessToken = null;
+        _tokenExpiry = DateTimeOffset.MinValue;
+        _logicals.Clear();
+        if (_token is null) return Task.FromResult(false);
+        try
+        {
+            using var d = JsonDocument.Parse(_token);
+            _uid = Str(d.RootElement, "UID");
+            _refreshToken = Str(d.RootElement, "RefreshToken");
+            return Task.FromResult(!string.IsNullOrEmpty(_uid) && !string.IsNullOrEmpty(_refreshToken));
+        }
+        catch { return Task.FromResult(false); }
+    }
+
+    // Refresh token (auth/v4/refresh) → access token, then /vpn/v2/logicals.
+
+    private async Task<bool> EnsureAccessTokenAsync(CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(_accessToken) && DateTimeOffset.UtcNow < _tokenExpiry) return true;
+        if (string.IsNullOrEmpty(_uid) || string.IsNullOrEmpty(_refreshToken)) return false;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!string.IsNullOrEmpty(_accessToken) && DateTimeOffset.UtcNow < _tokenExpiry) return true;
+            using var http = MakeHttp();
+            var body = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["UID"] = _uid, ["RefreshToken"] = _refreshToken, ["ResponseType"] = "token",
+                ["GrantType"] = "refresh_token", ["RedirectURI"] = "https://proton.me",
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{ApiBase}/auth/v4/refresh")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("x-pm-uid", _uid);
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return false;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var at = Str(doc.RootElement, "AccessToken");
+            if (string.IsNullOrEmpty(at)) return false;
+            _accessToken = at;
+            var rt = Str(doc.RootElement, "RefreshToken");
+            if (!string.IsNullOrEmpty(rt)) _refreshToken = rt;
+            var secs = doc.RootElement.TryGetProperty("ExpiresIn", out var ev) && ev.TryGetInt32(out var e) ? e : 3600;
+            _tokenExpiry = DateTimeOffset.UtcNow.AddSeconds(Math.Max(60, secs - 120));
+            return true;
+        }
+        catch { return false; }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<bool> FetchLogicalServersAsync(CancellationToken ct)
+    {
+        if (_logicals.Count > 0) return true;
+        if (!await EnsureAccessTokenAsync(ct).ConfigureAwait(false)) return false;
+        using var http = MakeHttp();
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{ApiBase}/vpn/v2/logicals");
+        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _accessToken);
+        req.Headers.TryAddWithoutValidation("x-pm-uid", _uid);
+        using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return false;
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        if (!doc.RootElement.TryGetProperty("LogicalServers", out var list) || list.ValueKind != JsonValueKind.Array)
+            return false;
+        foreach (var s in list.EnumerateArray())
+        {
+            var name = Str(s, "Name") ?? "";
+            var id = Str(s, "ID") ?? "";
+            var country = Str(s, "ExitCountry") ?? "";
+            int tier = s.TryGetProperty("Tier", out var tv) && tv.TryGetInt32(out var t) ? t : 0;
+            int features = s.TryGetProperty("Features", out var fv) && fv.TryGetInt32(out var f) ? f : 0;
+            if (!s.TryGetProperty("Servers", out var servers) || servers.ValueKind != JsonValueKind.Array) continue;
+            foreach (var sv in servers.EnumerateArray())
+            {
+                var ip = Str(sv, "EntryIP");
+                var pk = Str(sv, "X25519PublicKey");
+                if (string.IsNullOrEmpty(ip) || string.IsNullOrEmpty(pk)) continue;
+                _logicals.Add(new Logical(country, name, id, ip, pk, tier, features));
+                break;
+            }
+        }
+        return _logicals.Count > 0;
     }
 
     // ── IQrLoginProvider ──

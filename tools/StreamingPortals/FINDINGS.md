@@ -919,3 +919,25 @@ From the extracted DSS config (`services.explore` / `services.content`):
   both give `uII9aT0GsYjqJ9DhPthZEkH6cZWTAAF805rN8sgyfnE=`.
 * Next: the HTTP part — refresh token → access/cookies, logicals, certificate
   key + register, build Socks5Server{WireGuardConfig} entries per country.
+
+## Round 37 — ProtonVPN token refresh + logicals fetch implemented
+
+* `ProtonVpnSocks5Provider` now parses the fork response saved as credentials
+  (JSON `UID`, `RefreshToken`; reset state on ConfigureAsync).
+* `EnsureAccessTokenAsync`: `POST {ApiBase}/auth/v4/refresh` body
+  `{UID, RefreshToken, ResponseType:"token", GrantType:"refresh_token",
+  RedirectURI:"https://proton.me"}` + header `x-pm-uid` → `AccessToken`,
+  `RefreshToken`, `ExpiresIn` (expiry cached 120 s early).
+* `FetchLogicalServersAsync`: `GET {ApiBase}/vpn/v2/logicals` with
+  `Authorization: Bearer <accessToken>` + `x-pm-uid` → `LogicalServers[]`:
+  Name, ID, ExitCountry, Tier, Features; first `Servers[]` entry with
+  EntryIP + X25519PublicKey stored as `Logical(...)`.
+  `SupportedCountries` is now derived from the fetched logicals.
+* `GetServersAsync` still returns empty (the certificate registration / WG
+  config step remains). Dummy-token test: ConfigureAsync true, GetServers 0,
+  countries 0 — fails gracefully.
+* Next: generate/obtain the Ed25519 certificate key (BouncyCastle is already
+  available: `BouncyCastle.Cryptography 2.4.0` via the VpnClient.Crypto project;
+  or POST `/api/vpn/v1/certificate/key/EC`), register the certificate for a
+  logical server, build `ProtonWireGuard.BuildConfig(...)` per country and
+  return Socks5Server{WireGuardConfig}.
