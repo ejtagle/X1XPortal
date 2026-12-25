@@ -60,6 +60,18 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                         var id = url.Substring("/browse/".Length);
                         if (seen.Add(id))
                         {
+                            string? poster = null;
+                            if (e.TryGetProperty("imageVariants", out var iv) && iv.ValueKind == JsonValueKind.Object &&
+                                iv.TryGetProperty("defaultImage", out var di) && di.ValueKind == JsonValueKind.Object)
+                            {
+                                if (di.TryGetProperty("source", out var src) && src.ValueKind == JsonValueKind.String &&
+                                    !string.IsNullOrEmpty(src.GetString()))
+                                    poster = src.GetString();
+                                else if (di.TryGetProperty("ripcutId", out var rid) && rid.ValueKind == JsonValueKind.String &&
+                                         !string.IsNullOrEmpty(rid.GetString()))
+                                    poster = "https://disney.images.edge.bamgrid.com/ripcut-delivery/v2/variant/disney/" +
+                                             rid.GetString() + "/compose?format=webp&width=600";
+                            }
                             list.Add(new ProviderSearchHit(
                                 ProviderId: Id,
                                 ProviderName: DisplayName,
@@ -69,7 +81,7 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                                 Subtitle: null,
                                 DurationText: null,
                                 ExtraText: null,
-                                ThumbnailUrl: null));
+                                ThumbnailUrl: poster));
                             if (list.Count >= limit) return;
                         }
                     }

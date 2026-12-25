@@ -417,3 +417,15 @@ payload, then find how the TV polls that login (DSS EventEdge
   (runtimeMs/1000), Description (synopsisText). Qualities empty (playback not
   wired). **Live test:** “Disney Parks Magical Christmas Day Parade”,
   4946 s, synopsis OK.
+
+## Round 12 — Disney+ feed posters; Netflix web probe
+
+* Homepage card `imageVariants.defaultImage.source` is empty but `ripcutId`
+  is set. Constructed poster URL works:
+  `https://disney.images.edge.bamgrid.com/ripcut-delivery/v2/variant/disney/<ripcutId>/compose?format=webp&width=600`
+  → HTTP 200 (~52 KB for the first card). `DisneyPlusProvider` now fills
+  `ProviderSearchHit.ThumbnailUrl` for the feed (if `source` is set use it,
+  else build from `ripcutId`).
+* Netflix web probe: `https://www.netflix.com/search?q=stranger` →
+  302/login (`https://www.netflix.com/ar-en/login?nextpage=…`), 601 KB login page;
+  no `__NEXT_DATA__`, no search results. Public web catalogue is login-gated.
