@@ -429,3 +429,32 @@ payload, then find how the TV polls that login (DSS EventEdge
 * Netflix web probe: `https://www.netflix.com/search?q=stranger` →
   302/login (`https://www.netflix.com/ar-en/login?nextpage=…`), 601 KB login page;
   no `__NEXT_DATA__`, no search results. Public web catalogue is login-gated.
+
+## Round 13 — Disney+ search API found (needs DSS access token)
+
+From the extracted DSS config (`services.explore` / `services.content`):
+
+* `GET https://disney.api.edge.bamgrid.com/explore/{version}/search` — headers
+  accept + authorization (the web/app search; explore also has hydration/page/
+  nestedPage/searchSet/feed/guide/assistant/… endpoints).
+* `GET https://disney.api.edge.bamgrid.com/explore/{version}/searchSet/{setId}`.
+* `GET https://disney.content.edge.bamgrid.com/svc/search/{partner}/version/{apiVersion}/region/{region}/audience/…/queryType/…`
+  and `…/svc/search/DisneySearch/version/…/query/…` (`content/getSearchResults`,
+  `getSiteSearch`), plus GraphQL `https://disney.content.edge.bamgrid.com/svc/search/v2/graphql`
+  and `/persisted/query/{queryId}`.
+* Live probe without a token:
+  `GET https://disney.api.edge.bamgrid.com/explore/v1.0/search?searchTerm=moana`
+  with x-bamsdk headers → **401 `{"errors":[{"code":"access-token.invalid","description":"auth.missing"}]}`**.
+* How the app gets the anonymous token (DSS orchestration):
+  - GraphQL mutation (from `RegisterDeviceMutationRequest.java`):
+    `mutation registerDevice($registerDevice: RegisterDeviceInput!) { registerDevice(registerDevice: $registerDevice) { __typename } }`
+    variables `{registerDevice: RegisterDeviceInput}` with fields `applicationRuntime,
+    attributes, deviceFamily, deviceLanguage, deviceProfile, metadata, devicePlatformId`
+    (see `com.dss.sdk.orchestration.RegisterDeviceInput`).
+  - then `exchangeDeviceGrantForAccessToken` (orchestration endpoint
+    `https://disney.api.edge.bamgrid.com/graph/v1/device/graphql`), plus
+    token/exchange `https://disney.api.edge.bamgrid.com/token`.
+  - The SDK logs these as BAM-SDK events token:requested:grant /
+    token:delivered:grant / token:obtained:grant / registerDevice (seen in WSA logcat).
+* Next: replicate registerDevice → grant → access token, then call explore/search
+  (or the content search endpoints) with `Authorization: Bearer`.
