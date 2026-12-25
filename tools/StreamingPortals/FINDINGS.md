@@ -891,3 +891,31 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * `PrimeVideoProvider.GetContentAsync` now uses `parentTitle` for Title and sets
   `Author` to the first up-to-3 director names. Live:
   `title=Reacher | author=Sam Hill, Gary Fleder | desc=A chance encounter …`.
+
+## Round 36 — ProtonVPN WireGuard: full API flow found + key derivation ported
+
+* Public gist `fusetim/protonvpn-wireguard-generator.py` (MIT/Apache) documents the
+  whole Proton WireGuard config flow against account.protonvpn.com (cookie auth
+  `AUTH-<uid>` + `Session-Id`, headers `x-pm-uid`, `x-pm-appversion:
+  web-vpn-settings@5.0.2.0`):
+  - `GET /api/vpn/logicals` → LogicalServers[] (Features bitmask 1 SecureCore,
+    2 TOR, 4 P2P, 8 XOR, 16 IPv6; Tier; EntryCountry/ExitCountry; Servers[]:
+    EntryIP, X25519PublicKey, Domain, …).
+  - `GET /api/vpn/v1/certificate/key/EC` → `{PrivateKey, PublicKey}` PEM
+    (Ed25519!).
+  - `POST /api/vpn/v1/certificate` body `{ClientPublicKey: <PEM body>,
+    Mode:"persistent", DeviceName, Features:{peerName, peerIp, peerPublicKey,
+    platform:"Windows", SafeMode:false, SplitTCP:true, PortForwarding:(server
+    Features & 4), RandomNAT:false, NetShieldLevel:0}}` → response Features
+    used for the config.
+  - WireGuard `PrivateKey` = SHA-512(last 32 bytes of the Ed25519 PKCS#8 private
+    key) → first 32 bytes → clamp (h[0]&0xF8; h[31]&0x7F; h[31]|=0x40) → base64.
+  - config: [Interface] PrivateKey / Address 10.2.0.2/32 / DNS 10.2.0.1;
+    [Peer] PublicKey=peerPublicKey, AllowedIPs 0.0.0.0/0,
+    Endpoint=peerIp:51820.
+* Implemented `ProtonWireGuard.cs` in the ProtonVpn plugin:
+  `ToX25519PrivateKeyBase64(pem)` + `BuildConfig(...)`.
+  **Cross-checked against Python/cryptography** on a generated Ed25519 key:
+  both give `uII9aT0GsYjqJ9DhPthZEkH6cZWTAAF805rN8sgyfnE=`.
+* Next: the HTTP part — refresh token → access/cookies, logicals, certificate
+  key + register, build Socks5Server{WireGuardConfig} entries per country.
