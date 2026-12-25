@@ -120,3 +120,36 @@ TV child client id, then explore the VPN endpoints for logs/certs/servers.
 * Wiring idea: ProtonVpn SOCKS5 source returns `Socks5Server` entries with
   `WireGuardConfig` (wg-quick text) per country — same path as VPN.lat
   (`PlaybackProxySession` / `WireGuardTunnel`).
+
+## Disney+ — DSS bootstrap config (round 4)
+
+`com.dss.sdk.internal.configuration.EmbeddedConfiguration` builds the SDK
+bootstrap config URL from the release host `https://client-sdk-configs.bamgrid.com`:
+
+```
+/bam-sdk/{configVersion}/{clientId}/{deviceFamily}/{sdkVersion}/{applicationRuntime}/{deviceProfile}/{environment}.json
+```
+
+i.e. `GET https://client-sdk-configs.bamgrid.com/bam-sdk/<configVersion>/<clientId>/<deviceFamily>/<sdkVersion>/<applicationRuntime>/<deviceProfile>/prod.json`
+(dev/staging hosts: `dev-` / `staging-client-sdk-configs.bamgrid.com`).
+The public Disney+ service configs seen in the wild use (web):
+`bam-sdk/v7.0/disney-svod-3d9324fc/browser/v35.3/windows/chrome/prod.json`
+(older `v5.0/.../browser/v28.0/windows/chrome/prod.json`).
+
+Android app facts:
+
+* the APK contains the Disney+ clientId literal **`disney-svod-3d9324fc`**
+  (among other `disney-*` resource keys), so the client id is known.
+* `AndroidBootstrapConfiguration` derives `applicationRuntime` from
+  `device.getPlatform()` and `deviceProfile` from `device.getFormFactor()`
+  (overrides exist); `getConfigSpecVersion()` is the configVersion.
+* Tried 1000 candidate URLs (`configVersion` v5.0/v6.0/v7.0/v7.1 ×
+  deviceFamily android/androidtv/tv/tablet/mobile × sdkVersion v25…v36 ×
+  applicationRuntime android × deviceProfile tv/phone/tablet/androidtv/android)
+  — **all 404**. The app therefore uses a different sdkVersion (or
+  deviceFamily/profile) than guessed.
+* Next: capture the real `/bam-sdk/...` request from the running app (WSA +
+  adb/logcat or mitm) or locate the app's DSS `clientId`/sdk version init
+  in the (obfuscated) app layer. Once the bootstrap JSON is available it
+  lists all DSS service URLs, including the eventedge (offDeviceLogin)
+  and qrcode service configs needed for the QR login implementation.
