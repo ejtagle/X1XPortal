@@ -95,3 +95,28 @@ TV child client id, then explore the VPN endpoints for logs/certs/servers.
 * Provider plugin contract: `IPlayableContentProvider`, `IContentProvider`
   (search/recommended/regions), `ILiveChannelListProvider`, `IEpgProvider`,
   `IRegionalProvider`, `IProxyConfigurableProvider`, `IAuthConfigurableProvider`.
+
+## ProtonVPN — server list / WireGuard API (round 3, from android-app source)
+
+* **Refresh** (after the fork): `POST https://api.protonvpn.ch/auth/v4/refresh`
+  body `{UID, RefreshToken, ResponseType:"token", GrantType:"refresh_token", RedirectURI:"https://proton.me"}`
+  headers `x-pm-uid: <UID>` + the same `x-pm-appversion` → `{AccessToken, RefreshToken, …}`.
+* **Servers**: `GET https://api.protonvpn.ch/vpn/v2/logicals`
+  (`Authorization: Bearer <AccessToken>`, `x-pm-uid`). Response `LogicalServers[]`
+  with `ID`, `Name`, `ExitCountry`, `Features`, `Tier`, `Servers[]`
+  (`EntryIP`, `EntryPerProtocol{IPv4,Ports}`, `Domain`, `X25519PublicKey`).
+  (401 "Invalid access token" without a session — confirmed live.)
+* **Certificate**: `POST /vpn/v1/certificate` body
+  `{ClientPublicKey, ClientPublicKeyMode:"EC", DeviceName:Build.MODEL, Mode:"session", Features:[]}`
+  → `{Certificate, ExpirationTime, RefreshTime}`.
+  `CertificateRepository.generateNewKey` makes an EC keypair and derives the
+  X25519 key (`toX25519Base64`) used as the WireGuard `PrivateKey`.
+* **WireGuard tunnel config** (ConnectionParamsWireguard.kt):
+  peer `PublicKey` = `X25519PublicKey`, `Endpoint` = `EntryIP:<port>`,
+  `AllowedIPs` = 0.0.0.0/0 (+ ::/0), `PersistentKeepalive` = 60,
+  interface `Address` = `10.2.0.2/32` (v6 `2a07:b944::2:2/128`),
+  `DNS` = `10.2.0.1` (v6 `2a07:b944::2:1`), `PrivateKey` = derived X25519 key.
+  Apps pick an entry IP per protocol (`EntryPerProtocol`).
+* Wiring idea: ProtonVpn SOCKS5 source returns `Socks5Server` entries with
+  `WireGuardConfig` (wg-quick text) per country — same path as VPN.lat
+  (`PlaybackProxySession` / `WireGuardTunnel`).
