@@ -1,0 +1,97 @@
+# Streaming portals — reconnaissance notes (2026-12-25)
+
+Goal: add full provider plugins (EPG, LiveTV, Movies, Series, Search, QR login) for
+Disney+, Prime Video and Netflix Android TV apps, plus a ProtonVPN SOCKS5
+source plugin with its TV QR login.
+
+This file records the first pass (APKs in `%USERPROFILE%\Downloads`, decompiled
+in `%TEMP%\decomp\<name>`). It is a working log for the next rounds.
+
+## APKs / packages
+
+| portal | APK | package | observations |
+|---|---|---|---|
+| Disney+ | `com.disney.disneyplus_26.22.0_rc3-2026.12.02-1796250390_rawapk.com.apk` (42.8 MB, 5 dex) | `com.disney.disneyplus` | jadx: 34 282 java files, 477 decompile errors. |
+| Prime Video | `com.amazon.amazonvideo.livingroom_6.24.15_….apkm` (24.7 MB APKM, base.apk 3.3 MB + splits) | `com.amazon.amazonvideo.livingroom` | tiny base (2 dex, 4 348 java files); heavily R8-obfuscated (packages `z`, `c4`, `v8`, …); split_config only libs/fonts. |
+| Netflix TV | `com.netflix.ninja_12.1.6-23045_minAPI24(armeabi-v7a)(nodpi)_….apk` (96.8 MB, 3 dex) | `com.netflix.ninja` | jadx: 5 547 java files, 23 errors; also heavily obfuscated. |
+
+Tools used: `jadx.bat` 1.5.7 with Android Studio JBR, `apktool_3.0.1.jar`
+(seen in Downloads), adb to WSA-Next (`127.0.0.1:58526`, Android 15).
+
+## Disney+ — QR login lead
+
+Disney's app embeds the Disney Streaming SDK (`com.dss.sdk.*`).  Relevant pieces:
+
+* `com.dss.sdk.qrcode.QRCodeApi` / `com.dss.sdk.internal.qrcode.DefaultQRCodeClient`,
+  `QRCodeServiceConfiguration`, `QRCodePlugin` — a generic "qrcode" DSS service
+  (configured in the app's SDK `Services` JSON).
+* `com.disneystreaming.companion.ProviderCompanion`, `CompanionPeerDevice`
+  — companion-device pairing (TV ↔ phone).
+* `com.dss.sdk.internal.eventedge.DefaultEventEdgeManager` registers operations
+  named **`urn:dss:event:offDeviceLogin:refresh:v2`** and similar
+  `offDeviceLogin:*` events — the off-device (phone) login is driven through
+  the DSS EventEdge (WebSocket) service.
+* `com.dss.sdk.sockets.Pairing*` (`PairingRequest`, `PairingResponse`,
+  `PairingServerChallenge`, …) — an encrypted-socket pairing handshake.
+* `com.bamtechmedia.dominguez.*` — the Disney+ app layer on top of the SDK.
+
+Next: dump the DSS SDK configuration JSON embedded in the APK (search strings for
+`offDeviceLogin`, `qrcode`, `eventedge` service configs) to find the service URLs
+and the event names; decompile `DefaultEventEdgeManager`, `DefaultQRCodeClient`,
+`QRCodeQueryParams`; find the login activity/viewmodel that consumes them.
+No hard-coded `disneyplus.com/begin` string was found in the decompiled code
+(dynamic endpoints come from the SDK configuration).
+
+## Netflix — reconnaissance
+
+Netflix's TV app is heavily obfuscated; no plain `qr`/`login` endpoint strings
+were found. The decompiled source contains the common Amazon Identity Auth SDK
+(embedded dependency) which is noise. Next: use the WSA Android 15 emulator to
+install the APK, drive the TV sign-in screen, and capture the network
+(adb + mitm proxy with a system CA, or logcat) to see the API. Netflix's TV
+login is historically a code shown on `netflix.com/tv2` (the TV calls a
+`/nq/...` gateway). Runtime capture will be the fastest path.
+
+## Prime Video (livingroom) — reconnaissance
+
+The app is R8-obfuscated (all packages renamed), small base with two dex. Found
+`https://primevideo.com/attestation` (attestation endpoint used by the player).
+No plain QR/login strings. Next: runtime capture in WSA; look for Amazon
+identity auth endpoints (MAP / OAuth `authorize`, device code) and the
+`livingroom` gateway/GraphQL endpoints.
+
+## ProtonVPN — TV QR login (source is public)
+
+Cloned `https://github.com/ProtonVPN/android-app` (shallow) to
+`%TEMP%\protonvpn-src`.
+
+* TV screen: `app/src/main/java/com/protonvpn/android/tv/login/`
+  `TvQrLoginViewModel.kt`, `TvQrLoginScreen.kt`, `PollSessionFork.kt`.
+* QR URL: **`https://account.proton.me/vpn/tv/code/<userCode>`**
+  (`QrCodeUrlPrefix` + `appendPath(userCode.value)`).
+* Creating the fork: `authRepository.getSessionForks(sessionId = null)` →
+  `POST auth/v4/sessions/forks` → returns the selector + userCode
+  (`SessionForkResponse { Selector }`, `SessionForkUserCode`).
+* Polling: `GET auth/v4/sessions/forks/{selector}` (5 s, retry on HTTP 422 and
+  connection errors) → `ForkedSessionResponse` (session + optional payload).
+* `POST auth/v4/sessions/forks` with body `SessionForkBody(payload, childClientId,
+  isIndependent, userCode)` is the phone-side (confirmation) call.
+* API host: `api.protonvpn.ch` (prod), `auth/v4/...` prefix.
+* After login: VPN server list / WireGuard configs would come from the Proton API
+  (ref. `ProtonVPNRetrofit.kt`), then feed the SOCKS5 provider plugin
+  (`WireGuardConfig` on `Socks5Server`, as the VPN.lat source does).
+
+Next: read `SessionForkBody.kt`, the auth repository's `getSessionForks`
+implementation (it is in the Proton core modules), create the fork with the
+TV child client id, then explore the VPN endpoints for logs/certs/servers.
+
+## Shared code to reuse (already exists)
+
+* `IQrLoginProvider` + `QrLoginForm` (generic QR dialog) — already implemented
+  for Portal/Plex/Canela/Mercado/Flow/Pluto.
+* `ProxySupport` (native SOCKS5 / HTTP bridge), Widevine CDM plugins
+  (`X1XPortal.Cdms.WidevineForged`), `MediaProxy`/HLS helpers, `ProxyConfig`,
+  `Socks5Server.WireGuardConfig` for WireGuard egress sources.
+* Provider plugin contract: `IPlayableContentProvider`, `IContentProvider`
+  (search/recommended/regions), `ILiveChannelListProvider`, `IEpgProvider`,
+  `IRegionalProvider`, `IProxyConfigurableProvider`, `IAuthConfigurableProvider`.
