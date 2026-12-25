@@ -1,0 +1,3319 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Android TV Prototype — IPTV, Películas y Series (WebGL 3D Walls)</title>
+  <style>
+    :root {
+      --bg-deep: #070913;
+      --bg-surface: #0e1324;
+      --bg-card: #131a30;
+      --accent-cyan: #22d3ee;
+      --accent-violet: #8b5cf6;
+      --accent-live: #ef4444;
+      --text-primary: #f8fafc;
+      --text-muted: #94a3b8;
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --sidebar-w: 76px;
+      --edge-cue-w: 14px;
+      --focus-dur: 800ms;
+      --focus-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; user-select: none; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 15% 12%, rgba(139, 92, 246, 0.16), transparent 42%),
+        radial-gradient(circle at 82% 20%, rgba(34, 211, 238, 0.14), transparent 45%),
+        var(--bg-deep);
+      color: var(--text-primary);
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    }
+
+    #glCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+    }
+    #glCanvas:active { cursor: grabbing; }
+
+    .chrome { position: fixed; z-index: 20; pointer-events: none; }
+    .chrome * { pointer-events: auto; }
+
+    /* TOP BAR */
+    .top-bar {
+      top: 22px; left: 30px; right: 30px;
+      display: flex; align-items: center; justify-content: space-between;
+      height: 48px;
+      padding-left: calc(var(--edge-cue-w) + 8px);
+      transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .top-bar.shifted { padding-left: calc(var(--sidebar-w) + 18px); }
+    .top-left, .top-right { display: flex; align-items: center; gap: 12px; }
+
+    .tv-btn {
+      position: relative;
+      display: inline-flex; align-items: center; gap: 8px;
+      height: 40px; padding: 0 14px;
+      border-radius: 999px;
+      background: rgba(19, 26, 48, 0.85);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      font-size: 14px; font-weight: 500;
+      cursor: pointer;
+    }
+    .tv-btn.icon-only { width: 40px; padding: 0; justify-content: center; }
+    .tv-btn.focused { transform: scale(1.05); border-color: rgba(34, 211, 238, 0.9); }
+
+    .profile-chip {
+      display: inline-flex; align-items: center; gap: 8px;
+      height: 40px; padding: 0 14px 0 6px;
+      border-radius: 999px;
+      background: rgba(19, 26, 48, 0.85);
+      border: 1px solid var(--border-subtle);
+      font-size: 14px; cursor: pointer;
+    }
+    .profile-chip.focused { transform: scale(1.04); border-color: rgba(34, 211, 238, 0.9); }
+
+    .avatar {
+      width: 28px; height: 28px; border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-violet));
+      display: grid; place-items: center;
+      font-weight: 700; font-size: 12px; color: #050811;
+    }
+
+    .clock-status {
+      display: flex; align-items: center; gap: 10px;
+      font-size: 14px; color: var(--text-muted); margin-left: 4px;
+    }
+    .clock { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    /* AUTO-HIDING LEFT SIDEBAR + TRANSLUCENT GLOW EDGE */
+    .left-edge-cue {
+      position: fixed; left: 0; top: 50%;
+      transform: translateY(-50%);
+      width: 26px; height: 170px; padding: 26px 8px;
+      background: transparent;
+      display: flex; align-items: center; justify-content: center;
+      opacity: 0.95; z-index: 25; cursor: pointer; touch-action: none;
+    }
+    .left-edge-cue::before {
+      content: "";
+      width: 10px; height: 118px; border-radius: 999px;
+      background: linear-gradient(180deg, rgba(139, 92, 246, 0.15) 0%, rgba(34, 211, 238, 0.85) 50%, rgba(139, 92, 246, 0.15) 100%);
+      box-shadow: 0 0 16px rgba(34, 211, 238, 0.45);
+    }
+    .left-edge-cue.hidden-cue { opacity: 0; pointer-events: none; }
+
+    .side-nav {
+      position: fixed; left: 16px; top: 50%;
+      transform: translate(-130%, -50%);
+      width: 60px; padding: 10px 8px;
+      border-radius: 24px;
+      background: rgba(14, 19, 36, 0.92);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(34, 211, 238, 0.28);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65), inset 0 0 18px rgba(34, 211, 238, 0.08);
+      display: flex; flex-direction: column; align-items: center; gap: 12px;
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      z-index: 30;
+    }
+    .side-nav.open { transform: translate(0, -50%); }
+
+    .nav-icon-btn {
+      position: relative;
+      width: 44px; height: 44px; border-radius: 14px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--text-muted);
+      display: grid; place-items: center; cursor: pointer;
+    }
+    .nav-icon-btn.active-section {
+      color: var(--accent-cyan);
+      background: rgba(34, 211, 238, 0.12);
+      border-color: rgba(34, 211, 238, 0.35);
+    }
+    .nav-icon-btn.focused { color: #fff; transform: scale(1.08); border-color: rgba(34, 211, 238, 0.9); }
+
+    /* SEARCH & SETTINGS OVERLAYS */
+    .overlay-backdrop {
+      position: fixed; inset: 0;
+      background: rgba(5, 8, 17, 0.76);
+      backdrop-filter: blur(8px);
+      display: none; align-items: center; justify-content: center;
+      z-index: 50; padding: 24px;
+    }
+    .overlay-backdrop.active { display: flex; }
+
+    .modal-panel {
+      width: min(760px, 94vw);
+      max-height: 86vh; overflow-y: auto;
+      border-radius: 20px;
+      background: var(--bg-surface);
+      border: 1px solid rgba(34, 211, 238, 0.32);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+      padding: 20px 22px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+
+    .search-input-row {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 14px; border-radius: 14px;
+      background: rgba(7, 9, 19, 0.85);
+      border: 1px solid var(--border-subtle);
+      font-size: 16px;
+    }
+    .search-query-val { flex: 1; font-weight: 600; color: var(--accent-cyan); min-height: 22px; }
+
+    .count-badge {
+      padding: 2px 8px; border-radius: 999px;
+      background: rgba(34, 211, 238, 0.16);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      color: var(--accent-cyan);
+      font-size: 11px; font-weight: 700;
+    }
+
+    .dir-hints { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; font-size: 11px; }
+    .dir-chip {
+      padding: 7px 10px; border-radius: 10px;
+      background: rgba(19, 26, 48, 0.9);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-muted);
+    }
+    .dir-chip strong { color: var(--text-primary); }
+
+    .kbd-grid { display: grid; grid-template-columns: repeat(9, 1fr); gap: 7px; padding: 6px; }
+    .key-cell {
+      height: 40px; border-radius: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: grid; place-items: center;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .key-cell.wide { grid-column: span 2; }
+    .key-cell.focused { transform: scale(1.06); border-color: rgba(34, 211, 238, 0.9); }
+
+    .action-btn {
+      padding: 9px 16px; border-radius: 11px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-primary);
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .action-btn.primary {
+      background: linear-gradient(90deg, rgba(34, 211, 238, 0.25), rgba(139, 92, 246, 0.25));
+      border-color: rgba(34, 211, 238, 0.5);
+    }
+
+    /* GLOBAL ~800ms FOCUS TRANSITIONS */
+    .tv-btn, .profile-chip, .nav-icon-btn, .key-cell, .action-btn {
+      transition:
+        transform var(--focus-dur) var(--focus-ease),
+        background var(--focus-dur) var(--focus-ease),
+        border-color var(--focus-dur) var(--focus-ease),
+        opacity var(--focus-dur) var(--focus-ease);
+    }
+
+    /* NEON FOCUS RING WITH FEATHERED / FADING ENDS ON BOTH SIDES */
+    #focusRing {
+      position: fixed; pointer-events: none; z-index: 70; opacity: 0; overflow: visible;
+      transition:
+        left var(--focus-dur) var(--focus-ease),
+        top var(--focus-dur) var(--focus-ease),
+        width var(--focus-dur) var(--focus-ease),
+        height var(--focus-dur) var(--focus-ease),
+        opacity var(--focus-dur) var(--focus-ease);
+    }
+    #focusRing::before {
+      content: "";
+      position: absolute; inset: 0; border-radius: inherit; padding: 2.5px;
+      background: linear-gradient(90deg,
+        rgba(34, 211, 238, 0.04) 0%,
+        rgba(34, 211, 238, 0.95) 24%,
+        rgba(139, 92, 246, 0.95) 50%,
+        rgba(34, 211, 238, 0.95) 76%,
+        rgba(34, 211, 238, 0.04) 100%);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      filter: drop-shadow(0 0 12px rgba(34, 211, 238, 0.72));
+    }
+    #focusRing::after {
+      content: "";
+      position: absolute; inset: -10px -18px; border-radius: 22px;
+      background: radial-gradient(ellipse at center,
+        rgba(34, 211, 238, 0.24) 0%,
+        rgba(139, 92, 246, 0.12) 48%,
+        rgba(34, 211, 238, 0) 76%);
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.85) 22%, #000 50%, rgba(0, 0, 0, 0.85) 78%, transparent 100%);
+      mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.85) 22%, #000 50%, rgba(0, 0, 0, 0.85) 78%, transparent 100%);
+      filter: blur(8px);
+    }
+
+    .toast {
+      position: fixed; bottom: 22px; right: 28px;
+      padding: 10px 16px; border-radius: 12px;
+      background: rgba(14, 19, 36, 0.95);
+      border: 1px solid var(--accent-cyan);
+      color: var(--text-primary);
+      font-size: 13px; font-weight: 600;
+      opacity: 0; transform: translateY(8px);
+      transition: all 180ms ease;
+      z-index: 80; pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .help-strip {
+      position: fixed; left: 30px; right: 30px; bottom: 16px;
+      font-size: 11.5px; color: var(--text-muted);
+      display: flex; justify-content: space-between; gap: 12px;
+      z-index: 20; pointer-events: none;
+    }
+
+    /* FULLSCREEN PLAYER (expanded detail player pane) */
+    .fs-player {
+      position: fixed; inset: 0; z-index: 60;
+      display: none; flex-direction: column; justify-content: space-between;
+      padding: 24px 30px;
+      background: radial-gradient(circle at 30% 30%, rgba(34, 211, 238, 0.28), #0a0e1c 72%);
+      border: none;
+    }
+    .fs-player.active { display: flex; }
+    .top-bar, .help-strip { transition: opacity 0.35s ease; }
+    .chrome-hidden { opacity: 0 !important; pointer-events: none !important; }
+    .fs-player .player-play-circle {
+      width: 62px; height: 62px; border-radius: 50%;
+      background: rgba(34, 211, 238, 0.2);
+      border: 2px solid var(--accent-cyan);
+      display: grid; place-items: center; font-size: 22px;
+    }
+    .fs-player .player-center {
+      margin: auto; text-align: center;
+      display: flex; flex-direction: column; align-items: center; gap: 8px;
+    }
+    .fs-player .progress-track {
+      width: 100%; height: 4px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2); overflow: hidden;
+    }
+    .fs-player .progress-fill {
+      height: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent-cyan), var(--accent-violet));
+    }
+    .live-badge {
+      padding: 2px 7px; border-radius: 6px;
+      background: rgba(239, 68, 68, 0.2);
+      border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #fca5a5; font-size: 10px; font-weight: 700;
+    }
+    .mini-tag {
+      padding: 3px 8px; border-radius: 6px;
+      background: rgba(7, 9, 19, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 11px; font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <svg aria-hidden="true" style="position:fixed;width:0;height:0;overflow:hidden;">
+    <defs>
+      <g id="ico-home" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>
+      </g>
+      <g id="ico-tv" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="5" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/>
+      </g>
+      <g id="ico-movie" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 11h16v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 11L2.5 6.5a1 1 0 0 1 .65-1.26l14-4.2a1 1 0 0 1 1.25.66L20 6"/><path d="M8 6l2 5"/><path d="M14 4l2 5"/>
+      </g>
+      <g id="ico-series" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="7" width="18" height="12" rx="2"/><path d="M8 3l4 4 4-4"/>
+      </g>
+      <g id="ico-search" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+        <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>
+      </g>
+      <g id="ico-mic" fill="none" stroke="#22d3ee" stroke-width="2.1" stroke-linecap="round">
+        <rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/>
+      </g>
+      <g id="ico-settings" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </g>
+      <g id="ico-wifi" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/>
+      </g>
+    </defs>
+  </svg>
+
+  <canvas id="glCanvas"></canvas>
+
+  <header id="topBar" class="chrome top-bar">
+    <div class="top-left">
+      <button id="btnHome" class="tv-btn icon-only" data-zone="top" title="Home">
+        <svg width="18" height="18" viewBox="0 0 24 24"><use href="#ico-home"/></svg>
+      </button>
+    </div>
+    <div class="top-right">
+      <button id="btnSearch" class="tv-btn" data-zone="top" title="Buscar">
+        <svg width="16" height="16" viewBox="0 0 24 24"><use href="#ico-search"/></svg>
+        <span>Buscar</span>
+        <svg width="15" height="15" viewBox="0 0 24 24"><use href="#ico-mic"/></svg>
+      </button>
+      <button id="btnSettings" class="tv-btn icon-only" data-zone="top" title="Ajustes">
+        <svg width="17" height="17" viewBox="0 0 24 24"><use href="#ico-settings"/></svg>
+      </button>
+      <div id="profileChip" class="profile-chip" data-zone="top" title="Perfil">
+        <div class="avatar">C</div>
+        <span>Carlos</span>
+      </div>
+      <div class="clock-status">
+        <span id="clockLabel" class="clock">20:45</span>
+        <svg width="16" height="16" viewBox="0 0 24 24"><use href="#ico-wifi"/></svg>
+      </div>
+    </div>
+  </header>
+
+  <div id="leftEdgeCue" class="left-edge-cue" title="Abrir menú lateral"></div>
+
+  <nav id="sideNav" class="side-nav" aria-label="Secciones principales">
+    <button class="nav-icon-btn" data-zone="sidebar" data-section="live" title="TV en vivo">
+      <svg width="20" height="20" viewBox="0 0 24 24"><use href="#ico-tv"/></svg>
+    </button>
+    <button class="nav-icon-btn" data-zone="sidebar" data-section="movies" title="Películas">
+      <svg width="20" height="20" viewBox="0 0 24 24"><use href="#ico-movie"/></svg>
+    </button>
+    <button class="nav-icon-btn" data-zone="sidebar" data-section="series" title="Series">
+      <svg width="20" height="20" viewBox="0 0 24 24"><use href="#ico-series"/></svg>
+    </button>
+  </nav>
+
+  <footer class="help-strip">
+    <span>Clic izq: activar elemento · Clic der / arrastre: mover entre pantallas · Rueda: zoom · OK: detalle / pantalla completa · clic en pantalla completa: controles · BACK: volver</span>
+    <span id="stateDebug">Sección: HOME · Foco: homeResume</span>
+  </footer>
+
+  <div id="focusRing"></div>
+  <div id="toast" class="toast"></div>
+
+  <!-- SEARCH MODAL -->
+  <div id="searchModal" class="overlay-backdrop">
+    <div class="modal-panel">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong id="searchModalTitle">Búsqueda contextual</strong>
+        <button id="btnVoiceSim" class="action-btn">🎤 Dictar por voz</button>
+      </div>
+      <div class="search-input-row">
+        <span>🔎</span>
+        <div id="searchQueryDisplay" class="search-query-val"></div>
+        <span id="searchMatchCount" class="count-badge">0 resultados</span>
+      </div>
+      <div class="dir-hints">
+        <div class="dir-chip"><strong>Long ↑:</strong> <span id="hintUp">-</span></div>
+        <div class="dir-chip"><strong>Long →:</strong> <span id="hintRight">-</span></div>
+        <div class="dir-chip"><strong>Long ←:</strong> <span id="hintLeft">Borrar palabra</span></div>
+        <div class="dir-chip"><strong>Long ↓ / Enter:</strong> <span id="hintDown">Espacio</span></div>
+      </div>
+      <div id="kbdGrid" class="kbd-grid"></div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div id="infoModal" class="overlay-backdrop">
+    <div id="infoModalContent" class="modal-panel"></div>
+  </div>
+
+  <!-- FULLSCREEN PLAYER -->
+  <div id="fsPlayer" class="fs-player">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <span class="live-badge">REPRODUCTOR</span>
+      <span id="fsMetaTag" class="mini-tag">4K HDR · Español Latino</span>
+    </div>
+    <div class="player-center">
+      <div id="fsPlayIcon" class="player-play-circle">▶</div>
+      <div id="fsStatusLabel" style="font-size:14px; font-weight:700;">Reproduciendo en pantalla completa · BACK para salir</div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:6px;">
+      <div class="progress-track"><div id="fsProgressFill" class="progress-fill" style="width:0%;"></div></div>
+      <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted);">
+        <span id="fsResumeText">Inicio</span>
+        <span>BACK: salir de pantalla completa</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    "use strict";
+    const TEX_W = 1440, TEX_H = 810;
+    const SW = 5.6, SH = 3.15;
+    // 3D wall placement — the transition layer the HTML prototype does not have
+    const WALL_ANGLES = { live: 0, home: Math.PI / 3, movies: (Math.PI * 2) / 3, series: -(Math.PI * 2) / 3 };
+    const WALL_ORDER = ["live", "home", "movies", "series"];
+
+    const CATEGORIES = [
+      { id: "todos", label: "Todos" },
+      { id: "favoritos", label: "Favoritos" },
+      { id: "deportes", label: "Deportes" },
+      { id: "noticias", label: "Noticias" },
+      { id: "cine", label: "Cine" },
+      { id: "infantil", label: "Infantil" }
+    ];
+
+    const CHANNELS = [
+      { id: 101, cat: "deportes", num: "101", logo: "ESPN HD", title: "SportsCenter En Vivo", prog: 70, ends: "Termina 21:30", next: "Fútbol 360 (21:30)", fav: true },
+      { id: 102, cat: "deportes", num: "102", logo: "ESPN2", title: "Fútbol: Premier League - Arsenal vs Chelsea", prog: 40, ends: "Termina 22:00", next: "Post Match Premier (22:00)", fav: false },
+      { id: 103, cat: "deportes", num: "103", logo: "TNT HD", title: "UEFA Champions League: Real Madrid vs AC Milan", prog: 50, ends: "Termina 22:15", next: "Champions League Post-Partido (22:15)", fav: true },
+      { id: 104, cat: "deportes", num: "104", logo: "DTV SP", title: "Tenis: ATP Masters 1000", prog: 70, ends: "Termina 23:00", next: "ATP Highlights (23:00)", fav: false },
+      { id: 201, cat: "noticias", num: "201", logo: "TN HD", title: "Edición Central 24/7", prog: 60, ends: "Termina 21:00", next: "El Pase (21:00)", fav: false },
+      { id: 202, cat: "noticias", num: "202", logo: "CNN INT", title: "World Sport & Markets", prog: 35, ends: "Termina 22:00", next: "Amanecer Global (22:00)", fav: false },
+      { id: 301, cat: "cine", num: "301", logo: "HBO HD", title: "Odisea Espacial en 4K", prog: 80, ends: "Termina 22:40", next: "Especial Detrás de Escena (22:40)", fav: true },
+      { id: 401, cat: "infantil", num: "401", logo: "NICK", title: "Aventuras en el Arrecife", prog: 45, ends: "Termina 21:15", next: "Laboratorio Loco (21:15)", fav: false }
+    ];
+
+    const LANGS = ["Español Latino", "English (Original)", "Español España"];
+    const SUBS = ["Español", "English", "Desactivados"];
+    const RES = ["4K HDR", "1080p", "720p"];
+
+    const MOVIES = [
+      { title: "Interstellar", year: "2014", imdb: "8.7", rt: "73%", progress: 68, resumeLabel: "1h 54m / 2h 49m", syn: "Un equipo de exploradores viaja a través de un agujero de gusano en el espacio para asegurar la supervivencia humana.", color: [0.14, 0.46, 0.78] },
+      { title: "Dune: Parte Dos", year: "2024", imdb: "8.5", rt: "92%", progress: 35, resumeLabel: "58m / 2h 46m", syn: "Paul Atreides se une a Chani y los Fremen mientras busca venganza contra los conspiradores que destruyeron a su familia.", color: [0.76, 0.42, 0.16] },
+      { title: "Blade Runner 2049", year: "2017", imdb: "8.0", rt: "88%", progress: 0, resumeLabel: "Nueva", syn: "Un nuevo blade runner descubre un secreto enterrado hace décadas que podría sumir a lo que queda de la sociedad en el caos.", color: [0.52, 0.22, 0.78] },
+      { title: "Arrival", year: "2016", imdb: "7.9", rt: "94%", progress: 0, resumeLabel: "Nueva", syn: "Una lingüista es convocada por el ejército cuando doce misteriosas naves extraterrestres aparecen en la Tierra.", color: [0.12, 0.62, 0.68] },
+      { title: "Mad Max: Fury Road", year: "2015", imdb: "8.1", rt: "97%", progress: 0, resumeLabel: "Nueva", syn: "En un desierto postapocalíptico, Max une fuerzas con Furiosa para huir de un señor de la guerra.", color: [0.82, 0.28, 0.22] },
+      { title: "Inception", year: "2010", imdb: "8.8", rt: "87%", progress: 0, resumeLabel: "Nueva", syn: "Un ladrón que roba secretos corporativos mediante tecnología de sueños recibe la misión inversa: implantar una idea.", color: [0.22, 0.34, 0.74] },
+      { title: "The Martian", year: "2015", imdb: "8.0", rt: "91%", progress: 0, resumeLabel: "Nueva", syn: "Un astronauta queda varado en Marte tras una tormenta y debe usar su ingenio para sobrevivir y pedir rescate.", color: [0.72, 0.32, 0.18] },
+      { title: "Heat", year: "1995", imdb: "8.3", rt: "86%", progress: 0, resumeLabel: "Nueva", syn: "Un detective obsesivo y un ladrón meticuloso chocan en Los Ángeles en un duelo de estrategia y lealtad.", color: [0.18, 0.54, 0.62] }
+    ];
+
+    const SERIES = [
+      { title: "Severance", year: "2022–", imdb: "8.7", rt: "97%", progress: 74, resumeLabel: "T1 E3 · 38m", isSeries: true, syn: "Empleados de Lumon aceptan someterse a un procedimiento quirúrgico para separar sus recuerdos laborales de los personales.", color: [0.16, 0.68, 0.74] },
+      { title: "Dark", year: "2017–2020", imdb: "8.7", rt: "95%", progress: 42, resumeLabel: "T1 E2 · 22m", isSeries: true, syn: "La desaparición de dos niños expone los secretos y la conexión generacional entre cuatro familias de Winden.", color: [0.46, 0.22, 0.72] },
+      { title: "Andor", year: "2022–", imdb: "8.5", rt: "96%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Cassian Andor descubre cómo puede marcar la diferencia frente a la creciente opresión del Imperio.", color: [0.74, 0.36, 0.18] },
+      { title: "Silo", year: "2023–", imdb: "8.1", rt: "88%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Diez mil personas viven en un silo subterráneo gigante protegido de un mundo exterior tóxico y misterioso.", color: [0.22, 0.56, 0.44] },
+      { title: "Mr. Robot", year: "2015–2019", imdb: "8.5", rt: "94%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Un joven ingeniero de seguridad cibernética es reclutado por un misterioso anarquista para derribar corporaciones.", color: [0.68, 0.18, 0.36] },
+      { title: "Foundation", year: "2021–", imdb: "7.6", rt: "78%", progress: 0, resumeLabel: "T1 E1", isSeries: true, syn: "Un grupo de exiliados busca salvar la civilización y reconstruir el conocimiento frente a la caída del Imperio.", color: [0.24, 0.38, 0.78] }
+    ];
+
+    const HOME_SHORTCUTS = [
+      { label: "TV en vivo · Todos", section: "live", catId: "todos" },
+      { label: "Canales Favoritos", section: "live", catId: "favoritos" },
+      { label: "Catálogo Películas", section: "movies" },
+      { label: "Catálogo Series", section: "series" }
+    ];
+
+    const KEYS = [..."ABCDEFGHIJKLMNÑOPQRSTUVWXYZ", "⌫", "␣", "LIMPIAR"];
+
+    /* Shared palette (mirrors the CSS custom properties of the DOM prototype) */
+    const PAL = {
+      text: "#f8fafc", muted: "#94a3b8", cyan: "#22d3ee", violet: "#8b5cf6",
+      card: [0.075, 0.102, 0.188, 1], surface: [0.055, 0.075, 0.141, 1],
+      border: [0.58, 0.64, 0.72, 0.16], borderStrong: [0.58, 0.64, 0.72, 0.30],
+      focusBorder: [0.133, 0.827, 0.933, 0.95], violetBorder: [0.545, 0.361, 0.965, 0.55],
+      violetPillBg: [0.545, 0.361, 0.965, 0.16], violetPillBorder: [0.545, 0.361, 0.965, 0.45],
+      cyanBadgeBg: [0.133, 0.827, 0.933, 0.16], cyanBadgeBorder: [0.133, 0.827, 0.933, 0.45],
+      progTrack: [0.58, 0.64, 0.72, 0.2], progFillA: [0.133, 0.827, 0.933, 1], progFillB: [0.545, 0.361, 0.965, 1],
+      redBadgeBg: [0.937, 0.267, 0.267, 0.2], redBadgeBorder: [0.937, 0.267, 0.267, 0.55], redBadgeText: "#fca5a5",
+      chipBg: [1, 1, 1, 0.06], ratingBg: [0.075, 0.102, 0.188, 0.88],
+      selBg: [0.075, 0.102, 0.188, 0.9], btnBg: [1, 1, 1, 0.05],
+      btnBorder: [0.58, 0.64, 0.72, 0.16], btnPrimaryBorder: [0.133, 0.827, 0.933, 0.5],
+      stageBg: [0.02, 0.027, 0.055, 1], hudBg: [0.027, 0.035, 0.075, 0.82],
+      wrapBg: [0.039, 0.055, 0.11, 0.72], pitchLabel: "#a7f3d0", nextCyan: "#67e8f9"
+    };
+    const rgba = (c, a) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a !== undefined ? a : (c[3] !== undefined ? c[3] : 1)})`;
+    const css2arr = (hex, a = 1) => {
+      const n = parseInt(hex.slice(1), 16);
+      return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, a];
+    };
+
+    /* App state — same shape/semantics as the DOM prototype */
+    const state = {
+      section: "home",
+      prevSectionBeforeDetail: "movies",
+      detailItem: null,
+      detailPlaying: false,
+      detailFullscreen: false,
+      langIdx: 0, subIdx: 0, resIdx: 0,
+      relatedIdx: 0,
+      sidebarOpen: false,
+      zone: "homeResume",
+      homeResumeIdx: 0, homeChannelIdx: 0, homeShortcutIdx: 0,
+      recentChannelIds: [103, 101, 301],
+      categoryIdx: 0,
+      activeCategoryId: null,
+      channelIdx: 0,
+      playingChannelIdx: 2,
+      rightActionIdx: 0,
+      topIdx: 0,
+      sidebarIdx: 0,
+      vodIdx: { movies: 0, series: 0 },
+      cylinder3D: true,
+      searchQuery: "",
+      kbdIdx: 0
+    };
+
+    const dirty = { home: true, live: true, movies: true, series: true };
+    const trees = {};
+    const hits = {};
+    const rebuilds = { n: 0 };
+    const $ = (id) => document.getElementById(id);
+    const isVodWall = (k) => k === "movies" || k === "series";
+
+    function showToast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove("show"), 1800);
+    }
+
+    function updateClock() {
+      const now = new Date();
+      $("clockLabel").textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    }
+    updateClock();
+    setInterval(updateClock, 15000);
+
+    function recordRecentChannel(chId) {
+      state.recentChannelIds = [chId, ...state.recentChannelIds.filter(id => id !== chId)].slice(0, 6);
+      dirty.home = true;
+    }
+    function getCategoryCount(catId) {
+      if (catId === "todos") return CHANNELS.length;
+      if (catId === "favoritos") return CHANNELS.filter(ch => ch.fav).length;
+      return CHANNELS.filter(ch => ch.cat === catId).length;
+    }
+    function getFilteredChannels() {
+      if (!state.activeCategoryId || state.activeCategoryId === "todos") return CHANNELS;
+      if (state.activeCategoryId === "favoritos") return CHANNELS.filter(ch => ch.fav);
+      return CHANNELS.filter(ch => ch.cat === state.activeCategoryId);
+    }
+    function getCurrentVodList() {
+      const base = state.section === "series" ? SERIES : MOVIES;
+      const q = state.searchQuery.trim().toLowerCase();
+      if (!q) return base;
+      return base.filter(item => item.title.toLowerCase().includes(q));
+    }
+    function getVodListFor(wall) {
+      const base = wall === "series" ? SERIES : MOVIES;
+      const q = state.searchQuery.trim().toLowerCase();
+      if (!q) return base;
+      return base.filter(item => item.title.toLowerCase().includes(q));
+    }
+    function getHomeResumeItems() {
+      return [
+        { ...MOVIES[0], isSeries: false, badge: "PELÍCULA" },
+        { ...MOVIES[1], isSeries: false, badge: "PELÍCULA" },
+        { ...SERIES[0], isSeries: true, badge: "SERIE" },
+        { ...SERIES[1], isSeries: true, badge: "SERIE" }
+      ];
+    }
+    function getSimilarMovies(targetItem) {
+      const tokens = (targetItem.title || "").toLowerCase().split(/\W+/).filter(Boolean);
+      const others = MOVIES.filter(m => m.title !== targetItem.title);
+      const scored = others.map(m => {
+        const mTokens = m.title.toLowerCase().split(/\W+/).filter(Boolean);
+        const overlap = tokens.filter(t => mTokens.includes(t)).length;
+        return { item: m, overlap };
+      });
+      scored.sort((a, b) => b.overlap - a.overlap);
+      return scored.slice(0, 4).map(s => s.item);
+    }
+    function getRelatedOf(item) {
+      return item.isSeries
+        ? SERIES.filter(s => s.title !== item.title).slice(0, 4)
+        : getSimilarMovies(item);
+    }
+
+    /* ---------- WebGL framework ---------- */
+    const glCanvas = $("glCanvas");
+    const gl = glCanvas.getContext("webgl", { antialias: true, alpha: true });
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.DEPTH_TEST);
+
+    const compile = (t, s) => { const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; };
+    const link = (vs, fs) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(p));
+      return p;
+    };
+
+    // Rounded-rect SDF with horizontal gradient fill + border (cards, pills, rows)
+    const SDF_VS = `attribute vec2 aLocal; uniform mat4 uProj; uniform vec4 uRect; varying vec2 vPos; varying vec2 vSize; void main(){ vec2 px = uRect.xy + aLocal * uRect.zw; vPos = aLocal * uRect.zw; vSize = uRect.zw; gl_Position = uProj * vec4(px, 0.0, 1.0); }`;
+    const SDF_FS = `
+      precision mediump float; varying vec2 vPos; varying vec2 vSize;
+      uniform float uRadius; uniform vec4 uColorA; uniform vec4 uColorB; uniform vec4 uBorder; uniform float uBorderW; uniform float uGradDir;
+      void main(){
+        vec2 halfS = vSize * 0.5, p = vPos - halfS;
+        vec2 q = abs(p) - halfS + vec2(uRadius);
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uRadius;
+        float t = clamp(mix(vPos.x / max(vSize.x, 1.0), vPos.y / max(vSize.y, 1.0), uGradDir), 0.0, 1.0);
+        vec4 fill = mix(uColorA, uColorB, t);
+        float inside = 1.0 - smoothstep(-1.0, 1.0, d);
+        float edge = smoothstep(-uBorderW - 1.0, -uBorderW + 0.5, d) * inside;
+        vec4 col = mix(fill, uBorder, edge * uBorder.a);
+        gl_FragColor = vec4(col.rgb, col.a * inside);
+      }
+    `;
+    // Soft additive glow behind the focused element (DOM prototype: feathered neon ring)
+    const GLOW_VS = `attribute vec2 aLocal; uniform mat4 uMVP; varying vec2 vUv; void main(){ vUv = aLocal; gl_Position = uMVP * vec4(aLocal, 0.0, 1.0); }`;
+    const GLOW_FS = `
+      precision mediump float; varying vec2 vUv; uniform vec3 uColor; uniform float uIntensity;
+      void main(){
+        vec2 p = (vUv - 0.5) * 2.0;
+        float dist = length(max(abs(p) - vec2(0.54, 0.44), 0.0));
+        float alpha = exp(-dist * dist * 7.2) * uIntensity;
+        gl_FragColor = vec4(uColor * alpha, alpha);
+      }
+    `;
+    const QUAD_VS = `attribute vec3 aPos; attribute vec2 aUv; uniform mat4 uMVP; varying vec2 vUv; void main(){ vUv=aUv; gl_Position=uMVP*vec4(aPos,1.0); }`;
+    const QUAD_FS = `precision mediump float; uniform sampler2D uTex; uniform float uAlpha; varying vec2 vUv; void main(){ vec4 c=texture2D(uTex, vUv); gl_FragColor=vec4(c.rgb, c.a*uAlpha); }`;
+
+    // VOD cylinder card shader — exact port of the DOM prototype's poster shader
+    const CYL_VS = `
+      attribute vec2 aPos;
+      attribute vec2 aUv;
+      uniform mat4 uProj;
+      uniform mat4 uModel;
+      varying vec2 vUv;
+      void main() {
+        vUv = aUv;
+        gl_Position = uProj * uModel * vec4(aPos, 0.0, 1.0);
+      }
+    `;
+    const CYL_FS = `
+      precision mediump float;
+      uniform vec3 uColor;
+      uniform float uSelected;
+      varying vec2 vUv;
+      void main() {
+        float posterBand = step(0.24, vUv.y);
+        vec3 posterCol = mix(uColor * 0.45, uColor * 1.15, vUv.y) + vec3(0.06, 0.14, 0.22) * (1.0 - vUv.y);
+        vec3 titleBarCol = vec3(0.06, 0.08, 0.16);
+        vec3 baseCol = mix(titleBarCol, posterCol, posterBand);
+
+        float horizFade = smoothstep(0.0, 0.28, vUv.x) * smoothstep(1.0, 0.72, vUv.x);
+        float edgeDistX = min(vUv.x, 1.0 - vUv.x);
+        float edgeDistY = min(vUv.y, 1.0 - vUv.y);
+        float borderBand = (1.0 - smoothstep(0.0, 0.032, edgeDistX)) + (1.0 - smoothstep(0.0, 0.026, edgeDistY));
+        borderBand = clamp(borderBand, 0.0, 1.0);
+
+        float glowBand = (1.0 - smoothstep(0.0, 0.12, min(edgeDistX, edgeDistY))) * horizFade;
+        vec3 neonCol = mix(vec3(0.13, 0.83, 0.93), vec3(0.55, 0.36, 0.96), vUv.x);
+
+        float borderStrength = borderBand * mix(0.18, 1.0, uSelected) * (0.25 + 0.75 * horizFade);
+        float glowStrength = glowBand * uSelected * 0.38;
+
+        vec3 finalCol = baseCol + neonCol * (borderStrength + glowStrength);
+        gl_FragColor = vec4(finalCol, 0.97);
+      }
+    `;
+
+    const sdfProg = link(SDF_VS, SDF_FS);
+    const glowProg = link(GLOW_VS, GLOW_FS);
+    const quadProg = link(QUAD_VS, QUAD_FS);
+    const cylProg = link(CYL_VS, CYL_FS);
+    const atlas = new (class TextAtlas {
+      constructor(gl) { this.gl = gl; this.cache = new Map(); this.mctx = document.createElement("canvas").getContext("2d"); }
+      fontStr(spec) { return typeof spec === "string" ? spec : spec.font; }
+      measure(text, font) {
+        const key = `${text}|${font}`;
+        let w = this._m && this._m.get(key);
+        if (w) return w;
+        if (!this._m) this._m = new Map();
+        this.mctx.font = font;
+        w = this.mctx.measureText(text).width;
+        this._m.set(key, w);
+        return w;
+      }
+      get(text, font, maxW, color, ls) {
+        const safe = String(text == null ? "" : text);
+        const key = `${safe}|${font}|${maxW}|${color}|${ls || 0}`;
+        const hit = this.cache.get(key);
+        if (hit) return hit;
+        const fontStr = font;
+        this.mctx.font = fontStr;
+        try { this.mctx.letterSpacing = (ls || 0) + "px"; } catch (e) {}
+        let display = safe;
+        if (maxW && this.mctx.measureText(display).width > maxW) {
+          while (display.length > 1 && this.mctx.measureText(display + "…").width > maxW) display = display.slice(0, -1);
+          display += "…";
+        }
+        const fs = parseFloat((String(fontStr).match(/([\d.]+)\s*px/) || [])[1]) || 16;
+        const w = Math.max(4, Math.ceil(this.mctx.measureText(display).width + 10));
+        try { this.mctx.letterSpacing = "0px"; } catch (e) {}
+        const h = Math.max(14, Math.ceil(fs * 1.5));
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        const ctx = c.getContext("2d");
+        ctx.font = fontStr;
+        try { ctx.letterSpacing = (ls || 0) + "px"; } catch (e) {}
+        ctx.fillStyle = color; ctx.textBaseline = "middle";
+        ctx.fillText(display, 4, h * 0.52);
+        const g = this.gl, tex = g.createTexture();
+        g.bindTexture(g.TEXTURE_2D, tex);
+        g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 0);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, c);
+        g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 0);
+        const entry = { tex, w, h };
+        this.cache.set(key, entry);
+        return entry;
+      }
+    })(gl);
+
+    /* Gradient / rich-fill textures painted with 2D canvas (radial CSS gradients etc.) */
+    const gradCache = new Map();
+    function gradTex(key, w, h, paint) {
+      const hit = gradCache.get(key);
+      if (hit) return hit;
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      paint(c.getContext("2d"), w, h);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+      gradCache.set(key, tex);
+      return tex;
+    }
+
+    const unitQuad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, unitQuad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    const atlasQuadBuf = gl.createBuffer();
+    const atlasUv = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, atlasUv);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    const wallQuad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, wallQuad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-SW / 2, -SH / 2, 0, SW / 2, -SH / 2, 0, -SW / 2, SH / 2, 0, SW / 2, SH / 2, 0]), gl.STATIC_DRAW);
+    const fboUv = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, fboUv);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
+    const cylQuad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, cylQuad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -0.5, -0.5, 0.0, 0.0,
+       0.5, -0.5, 1.0, 0.0,
+      -0.5,  0.5, 0.0, 1.0,
+       0.5,  0.5, 1.0, 1.0
+    ]), gl.STATIC_DRAW);
+
+    const wallFbo = {};
+    WALL_ORDER.forEach(k => {
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, TEX_W, TEX_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      wallFbo[k] = { fbo, tex };
+    });
+    const playerTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, playerTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, TEX_W, TEX_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const playerFboObj = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, playerFboObj);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, playerTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const playerFbo = { fbo: playerFboObj, tex: playerTex };
+
+    const ortho2D = (w, h) => new Float32Array([2 / w, 0, 0, 0, 0, -2 / h, 0, 0, 0, 0, -1, 0, -1, 1, 0, 1]);
+    const persp = (fov, asp, n, f) => { const t = 1 / Math.tan(fov / 2), nf = 1 / (n - f); return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * nf, -1, 0, 0, 2 * f * n * nf, 0]); };
+    const rotY = a => { const c = Math.cos(a), s = Math.sin(a); return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]); };
+    const trans = (x, y, z) => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]);
+    const scale2D = (x, y) => new Float32Array([x, 0, 0, 0, 0, y, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const mul = (a, b) => { const o = new Float32Array(16); for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) o[j * 4 + i] = a[i] * b[j * 4] + a[4 + i] * b[j * 4 + 1] + a[8 + i] * b[j * 4 + 2] + a[12 + i] * b[j * 4 + 3]; return o; };
+
+    function buildModelMatrix(tx, ty, tz, rot, sx, sy) {
+      const c = Math.cos(rot), s = Math.sin(rot);
+      return new Float32Array([
+        c * sx, 0, -s * sx, 0,
+        0, sy, 0, 0,
+        s, 0, c, 0,
+        tx, ty, tz, 1
+      ]);
+    }
+    function transformPoint(m, x, y) {
+      return [
+        m[0] * x + m[4] * y + m[8] * 0 + m[12],
+        m[1] * x + m[5] * y + m[9] * 0 + m[13],
+        m[2] * x + m[6] * y + m[10] * 0 + m[14],
+        m[3] * x + m[7] * y + m[11] * 0 + m[15]
+      ];
+    }
+
+    function drawSdfRect(proj, x, y, w, h, r, cA, cB, border, bw, gradDir) {
+      if (w <= 0 || h <= 0) return;
+      gl.useProgram(sdfProg);
+      const loc = gl.getAttribLocation(sdfProg, "aLocal");
+      gl.bindBuffer(gl.ARRAY_BUFFER, unitQuad); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(gl.getUniformLocation(sdfProg, "uProj"), false, proj);
+      gl.uniform4f(gl.getUniformLocation(sdfProg, "uRect"), x, y, w, h);
+      gl.uniform1f(gl.getUniformLocation(sdfProg, "uRadius"), r);
+      gl.uniform4fv(gl.getUniformLocation(sdfProg, "uColorA"), cA);
+      gl.uniform4fv(gl.getUniformLocation(sdfProg, "uColorB"), cB);
+      gl.uniform4fv(gl.getUniformLocation(sdfProg, "uBorder"), border);
+      gl.uniform1f(gl.getUniformLocation(sdfProg, "uBorderW"), bw);
+      gl.uniform1f(gl.getUniformLocation(sdfProg, "uGradDir"), gradDir || 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    function drawGlowWithMVP(mvp, color, intensity) {
+      gl.useProgram(glowProg);
+      const loc = gl.getAttribLocation(glowProg, "aLocal");
+      gl.bindBuffer(gl.ARRAY_BUFFER, unitQuad); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(gl.getUniformLocation(glowProg, "uMVP"), false, mvp);
+      gl.uniform3fv(gl.getUniformLocation(glowProg, "uColor"), color);
+      gl.uniform1f(gl.getUniformLocation(glowProg, "uIntensity"), intensity);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    function drawTexQuad(proj, tex, x, y, w, h, alpha) {
+      gl.useProgram(quadProg);
+      const aPos = gl.getAttribLocation(quadProg, "aPos"), aUv = gl.getAttribLocation(quadProg, "aUv");
+      gl.bindBuffer(gl.ARRAY_BUFFER, atlasQuadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([x, y, 0, x + w, y, 0, x, y + h, 0, x + w, y + h, 0]), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, atlasUv); gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(gl.getUniformLocation(quadProg, "uMVP"), false, proj);
+      gl.uniform1f(gl.getUniformLocation(quadProg, "uAlpha"), alpha === undefined ? 1 : alpha);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // y = top of the text line (CSS-like). maxW ellipsizes like text-overflow: ellipsis.
+    function drawText(proj, text, font, x, y, maxW, color, ls) {
+      const entry = atlas.get(text, font, maxW, color, ls);
+      const fs = parseFloat((String(font).match(/([\d.]+)\s*px/) || [])[1]) || 16;
+      drawTexQuad(proj, entry.tex, x, y - fs * 0.16, entry.w, entry.h, 1);
+    }
+    function drawTextRight(proj, text, font, rightX, y, maxW, color, ls) {
+      const w = Math.min(maxW || 1e9, atlas.measure(text, font));
+      drawText(proj, text, font, rightX - w - 2, y, maxW, color, ls);
+    }
+    function drawTextCenter(proj, text, font, cx, y, maxW, color, ls) {
+      const w = Math.min(maxW || 1e9, atlas.measure(text, font));
+      drawText(proj, text, font, cx - w / 2, y, maxW, color, ls);
+    }
+    function wrapTextLines(text, font, maxW, maxLines) {
+      const words = String(text || "").split(/\s+/).filter(Boolean);
+      const lines = [];
+      let cur = "";
+      for (let wi = 0; wi < words.length; wi++) {
+        const word = words[wi];
+        const attempt = cur ? cur + " " + word : word;
+        if (atlas.measure(attempt, font) <= maxW || !cur) cur = attempt;
+        else {
+          lines.push(cur); cur = word;
+          if (maxLines && lines.length === maxLines - 1) { cur = words.slice(wi).join(" "); break; }
+        }
+      }
+      if (cur) lines.push(cur);
+      return lines;
+    }
+    function drawWrappedText(proj, text, font, x, y, maxW, lineH, color, maxLines) {
+      const lines = wrapTextLines(text, font, maxW, maxLines);
+      lines.forEach((ln, i) => drawText(proj, ln, font, x, y + i * lineH, maxW, color));
+      return lines.length;
+    }
+
+    /* ---------- Wall box system (layout + focus hit rects) ---------- */
+    function createBox(opts) {
+      return {
+        id: opts.id || null, kind: opts.kind || "box",
+        x: opts.x ?? 0, y: opts.y ?? 0, w: opts.w ?? 0, h: opts.h ?? 0,
+        pad: opts.pad ?? 0, gap: opts.gap ?? 0, cols: opts.cols ?? 4,
+        focusable: !!opts.focusable, meta: opts.meta || {}, action: opts.action || null,
+        children: opts.children || []
+      };
+    }
+    function layoutBox(box) {
+      const ix = box.x + box.pad, iy = box.y + box.pad;
+      const iw = Math.max(0, box.w - box.pad * 2), ih = Math.max(0, box.h - box.pad * 2);
+      const n = box.children.length;
+      if (!n) return;
+      if (box.kind === "row") {
+        let cx = ix;
+        box.children.forEach((c) => {
+          c.x = cx; c.y = iy;
+          if (!c.w) c.w = Math.max(0, (iw - box.gap * (n - 1)) / n);
+          if (!c.h) c.h = ih;
+          cx += c.w + box.gap;
+          layoutBox(c);
+        });
+      } else if (box.kind === "col") {
+        let cy = iy;
+        box.children.forEach(c => {
+          c.x = ix; c.y = cy; if (!c.w) c.w = iw; if (!c.h) c.h = Math.max(10, ih - (cy - iy));
+          cy += c.h + box.gap;
+          layoutBox(c);
+        });
+      } else if (box.kind === "grid") {
+        const cols = box.cols, rows = Math.ceil(n / cols);
+        const cw = (iw - box.gap * (cols - 1)) / cols, ch = (ih - box.gap * (rows - 1)) / rows;
+        box.children.forEach((c, i) => { c.x = ix + (i % cols) * (cw + box.gap); c.y = iy + Math.floor(i / cols) * (ch + box.gap); c.w = cw; c.h = ch; layoutBox(c); });
+      } else box.children.forEach(layoutBox);
+    }
+    function collectFocusables(box, out = []) {
+      if (box.focusable && box.id) out.push(box);
+      box.children.forEach(c => collectFocusables(c, out));
+      return out;
+    }
+    function findBox(box, id) {
+      if (box.id === id) return box;
+      for (const c of box.children) { const f = findBox(c, id); if (f) return f; }
+      return null;
+    }
+
+    // Focus visual: HTML applies scale(1.03) + cyan border; walls expand the rect slightly
+    const FOCUSED_GROW = 4;
+    function focusedIdFor(wallKey) {
+      if (state.section === "detail") return detailZoneBoxId();
+      if (wallKey === "home") {
+        if (state.zone === "homeChannels") return `home-c${state.homeChannelIdx}`;
+        if (state.zone === "homeShortcuts") return `home-q${state.homeShortcutIdx}`;
+        return `home-r${state.homeResumeIdx}`;
+      }
+      if (wallKey === "live") {
+        if (state.zone === "rightPane") return `live-btn-${state.rightActionIdx}`;
+        return state.activeCategoryId ? `live-ch-${state.channelIdx}` : `live-cat-${state.categoryIdx}`;
+      }
+      return null;
+    }
+    function detailZoneBoxId() {
+      const map = { detailBack: "det-back", detailPlay: "det-play", detailFs: "det-fs", detailLang: "det-lang", detailSub: "det-sub", detailRes: "det-res", detailPlayer: "det-player", detailRelated: `det-rel-${state.relatedIdx}` };
+      return map[state.zone] || "det-play";
+    }
+
+    /* Shared painters */
+    function paintProgress(proj, x, y, w, pct) {
+      drawSdfRect(proj, x, y, w, 4, 2, PAL.progTrack, PAL.progTrack, [0, 0, 0, 0], 0);
+      if (pct > 0) drawSdfRect(proj, x, y, Math.max(4, w * pct / 100), 4, 2, PAL.progFillA, PAL.progFillB, [0, 0, 0, 0], 0);
+    }
+    function paintBadge(proj, x, y, h, text, bg, border, color, font, padX) {
+      const fs = parseFloat((String(font).match(/([\d.]+)\s*px/) || [])[1]) || 11;
+      const w = atlas.measure(text, font) + padX * 2 + 8;
+      drawSdfRect(proj, x, y, w, h, h / 2, bg, bg, border, 1);
+      drawText(proj, text, font, x + padX, y + (h - fs * 1.35) / 2, null, color);
+      return w;
+    }
+
+    const F_HOME = '600 13.5px "Segoe UI", system-ui, sans-serif';
+    const F_SMALL = '600 13px "Segoe UI", system-ui, sans-serif';
+    const F_META = '500 11px "Segoe UI", system-ui, sans-serif';
+    const F_META12 = '500 12px "Segoe UI", system-ui, sans-serif';
+    const F_META125 = '500 12.5px "Segoe UI", system-ui, sans-serif';
+    const F_TITLE = '600 13.5px "Segoe UI", system-ui, sans-serif';
+    const F_TITLE16 = '700 16px "Segoe UI", system-ui, sans-serif';
+    const F_TITLE18 = '700 18px "Segoe UI", system-ui, sans-serif';
+    const F_TITLE20 = '700 20px "Segoe UI", system-ui, sans-serif';
+    const F_BREAD = '600 12px "Segoe UI", system-ui, sans-serif';
+    const F_SEC = '700 12.5px "Segoe UI", system-ui, sans-serif';
+    const F_BADGE = '700 11px "Segoe UI", system-ui, sans-serif';
+    const F_BADGE10 = '800 10px "Segoe UI", system-ui, sans-serif';
+    const F_PILL = '700 13px "Segoe UI", system-ui, sans-serif';
+    const F_BTN = '600 13px "Segoe UI", system-ui, sans-serif';
+    const F_NUM = '700 13px "Segoe UI", system-ui, sans-serif';
+    const F_LOGO = '800 10px "Segoe UI", system-ui, sans-serif';
+    const F_LIVE = '700 10px "Segoe UI", system-ui, sans-serif';
+    const F_RATING = '700 12px "Segoe UI", system-ui, sans-serif';
+    const F_SYN = '400 14.5px "Segoe UI", system-ui, sans-serif';
+    const F_SYN14 = '400 14px "Segoe UI", system-ui, sans-serif';
+    const F_DETAIL_T = '800 32px "Segoe UI", system-ui, sans-serif';
+    const F_SEL_SMALL = '600 10.5px "Segoe UI", system-ui, sans-serif';
+    const F_SEL_STRONG = '700 13px "Segoe UI", system-ui, sans-serif';
+
+    /* ---------- HOME wall (replicates #homeView) ---------- */
+    function buildHomeTree() {
+      const X = 18, W = 1404, Y = 18, H = 774;
+      const resume = getHomeResumeItems();
+      const recentChs = state.recentChannelIds.map(id => CHANNELS.find(c => c.id === id)).filter(Boolean).slice(0, 3);
+
+      const resumeCards = resume.map((it, i) => createBox({
+        id: `home-r${i}`, kind: "vodCard", focusable: true,
+        meta: { nav: { zone: "homeResume", idx: i }, item: it },
+        action: () => { state.homeResumeIdx = i; state.zone = "homeResume"; openImmersiveDetail(it, "home"); }
+      }));
+      const chCards = recentChs.map((ch, i) => createBox({
+        id: `home-c${i}`, kind: "homeChCard", focusable: true,
+        meta: { nav: { zone: "homeChannels", idx: i }, ch },
+        action: () => {
+          state.homeChannelIdx = i;
+          setPlayingChannel(CHANNELS.findIndex(c => c.id === ch.id));
+          selectWall("live");
+          selectCategoryById("todos");
+        }
+      }));
+      const shortcutCards = HOME_SHORTCUTS.map((sc, i) => createBox({
+        id: `home-q${i}`, kind: "shortcutCard", focusable: true,
+        meta: { nav: { zone: "homeShortcuts", idx: i }, sc },
+        action: () => {
+          state.homeShortcutIdx = i;
+          if (sc.section === "live") { selectWall("live"); selectCategoryById(sc.catId); }
+          else selectWall(sc.section);
+        }
+      }));
+
+      return createBox({
+        id: "home-root", x: X, y: Y, w: W, h: H, kind: "col", gap: 14,
+        children: [
+          createBox({ id: "home-header", kind: "homeHeader", h: 30 }),
+          createBox({ id: "home-sec1", kind: "col", gap: 8, h: 204, children: [
+            createBox({ id: "home-sec1-t", kind: "sectionTitle", h: 18, meta: { text: "Seguir viendo · Películas y Series" } }),
+            createBox({ id: "home-resume-grid", kind: "grid", cols: 4, gap: 14, children: resumeCards })
+          ] }),
+          createBox({ id: "home-sec2", kind: "col", gap: 8, h: 138, children: [
+            createBox({ id: "home-sec2-t", kind: "sectionTitle", h: 18, meta: { text: "Últimos canales vistos" } }),
+            createBox({ id: "home-ch-grid", kind: "grid", cols: 3, gap: 12, children: chCards })
+          ] }),
+          createBox({ id: "home-sec3", kind: "col", gap: 8, h: 68, children: [
+            createBox({ id: "home-sec3-t", kind: "sectionTitle", h: 18, meta: { text: "Acceso directo" } }),
+            createBox({ id: "home-short-grid", kind: "grid", cols: 4, gap: 12, children: shortcutCards })
+          ] })
+        ]
+      });
+    }
+
+    function walkHome(proj, box) {
+      switch (box.kind) {
+        case "homeHeader": {
+          const bw = paintBadge(proj, box.x + 6, box.y, 28, "HOME · CONTINUAR VIENDO", PAL.violetPillBg, PAL.violetPillBorder, PAL.text, F_PILL, 12);
+          drawTextRight(proj, "ATAJO DIRECTO A TU ACTIVIDAD", F_BREAD, box.x + box.w - 6, box.y + 8, 620, PAL.muted, 1);
+          box._badgeW = bw;
+          break;
+        }
+        case "sectionTitle":
+          drawText(proj, box.meta.text.toUpperCase(), F_SEC, box.x + 6, box.y, 800, PAL.muted, 0.8);
+          break;
+        case "vodCard": {
+          const it = box.meta.item;
+          const isF = box.id === focusedIdFor("home");
+          const g = isF ? FOCUSED_GROW : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 14, PAL.card, PAL.card, isF ? PAL.focusBorder : PAL.border, isF ? 2.5 : 1);
+          const tex = gradTex(`poster:${it.color.join(",")}`, 160, 112, (ctx, tw, th) => {
+            const grad = ctx.createLinearGradient(0, 0, tw, th);
+            grad.addColorStop(0, rgba(it.color, 0.65));
+            grad.addColorStop(1, "rgba(14,19,36,0.95)");
+            ctx.fillStyle = grad; ctx.fillRect(0, 0, tw, th);
+          });
+          drawTexQuad(proj, tex, x + 1, y + 1, w - 2, 112, 1);
+          drawText(proj, it.badge || (it.isSeries ? "SERIE" : "PELÍCULA"), F_BADGE, x + 12, y + 112 - 18, w - 24, "#e2e8f0", 0.5);
+          const bodyY = y + 112;
+          drawText(proj, it.title, F_TITLE, x + 12, bodyY + 10, w - 24, PAL.text);
+          paintProgress(proj, x + 12, bodyY + 34, w - 24, it.progress);
+          drawText(proj, it.resumeLabel, F_META, x + 12, bodyY + 44, w - 60, PAL.muted);
+          drawTextRight(proj, `${it.progress}%`, F_META, x + w - 12, bodyY + 44, 60, PAL.muted);
+          break;
+        }
+        case "homeChCard": {
+          const ch = box.meta.ch;
+          const isF = box.id === focusedIdFor("home");
+          const g = isF ? FOCUSED_GROW : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 14, PAL.card, PAL.card, isF ? PAL.focusBorder : PAL.border, isF ? 2.5 : 1);
+          const px = x + 14, py = y + 12;
+          const logoText = `${ch.logo} · ${ch.num}`;
+          const lw = atlas.measure(logoText, F_LOGO) + 16;
+          drawSdfRect(proj, px, py + 3, lw, 20, 8, PAL.chipBg, PAL.chipBg, [0, 0, 0, 0], 0);
+          drawText(proj, logoText, F_LOGO, px + 8, py + 6, lw - 12, PAL.text);
+          drawTextRight(proj, ch.fav ? "★ EN VIVO" : "EN VIVO", F_LIVE, x + w - 14, py + 6, 120, PAL.redBadgeText);
+          drawText(proj, ch.title, F_TITLE, px, py + 30, w - 28, PAL.text);
+          paintProgress(proj, px, py + 52, w - 28, ch.prog);
+          drawText(proj, ch.ends, F_META, px, py + 62, w - 60, PAL.muted);
+          drawTextRight(proj, `${ch.prog}%`, F_META, x + w - 14, py + 62, 60, PAL.muted);
+          break;
+        }
+        case "shortcutCard": {
+          const sc = box.meta.sc;
+          const isF = box.id === focusedIdFor("home");
+          const g = isF ? FOCUSED_GROW : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 14, PAL.card, PAL.card, isF ? PAL.focusBorder : PAL.border, isF ? 2.5 : 1);
+          drawText(proj, sc.label, F_HOME, x + 16, y + h / 2 - 10, w - 60, isF ? PAL.cyan : PAL.text);
+          drawTextRight(proj, "→", F_HOME, x + w - 16, y + h / 2 - 10, 30, PAL.cyan);
+          break;
+        }
+      }
+      box.children.forEach(c => walkHome(proj, c));
+    }
+
+    /* ---------- LIVE wall (replicates #liveView) ---------- */
+    function buildLiveTree() {
+      const X = 18, W = 1404, Y = 18, H = 774;
+      const active = Boolean(state.activeCategoryId);
+      const filtered = getFilteredChannels();
+      const leftW = active ? 390 : 234;
+      const ch = CHANNELS[state.playingChannelIdx] || CHANNELS[0];
+
+      // Left cluster: categories drawer OR expanded channel pane
+      const leftChildren = [];
+      if (!active) {
+        leftChildren.push(createBox({ id: "live-cat-title", kind: "breadcrumb", h: 18, meta: { text: "CATEGORÍAS" } }));
+        leftChildren.push(...CATEGORIES.map((cat, idx) => createBox({
+          id: `live-cat-${idx}`, kind: "categoryItem", focusable: true, h: 46,
+          meta: { nav: { zone: "categories", idx }, cat, count: getCategoryCount(cat.id) },
+          action: () => { state.categoryIdx = idx; selectCategory(idx); }
+        })));
+      } else {
+        const catObj = CATEGORIES.find(c => c.id === state.activeCategoryId) || CATEGORIES[0];
+        leftChildren.push(createBox({ id: "live-pane-header", kind: "paneHeader", h: 30, meta: { catLabel: catObj.label.toUpperCase(), count: filtered.length } }));
+        if (!filtered.length) {
+          leftChildren.push(createBox({ id: "live-ch-empty", kind: "channelRow", h: 66, meta: { empty: "No hay canales en Favoritos todavía. Usá ENTER largo (~0.82s) en un canal para marcarlo." } }));
+        }
+        filtered.forEach((c, idx) => leftChildren.push(createBox({
+          id: `live-ch-${idx}`, kind: "channelRow", focusable: true, h: 66,
+          meta: { nav: { zone: "channelList", idx }, ch: c, playing: c.id === (CHANNELS[state.playingChannelIdx] || {}).id },
+          action: () => {
+            state.channelIdx = idx; state.zone = "channelList";
+            setPlayingChannel(CHANNELS.findIndex(item => item.id === c.id));
+            showToast(`Reproduciendo Canal ${c.num}`);
+          }
+        })));
+      }
+
+      // Right pane: preview box + detail card
+      const rightW = W - leftW - 18;
+      const detailCardH = 168;
+      const previewH = H - 12 - detailCardH;
+
+      const detailCard = createBox({
+        id: "live-detail-card", kind: "detailCard", h: detailCardH, gap: 10, pad: 16,
+        children: [
+          createBox({
+            id: "live-btn-0", kind: "actionBtn", focusable: true, w: 190, h: 37,
+            meta: { nav: { zone: "rightPane", idx: 0 }, label: "▶ Pantalla completa", primary: true },
+            action: () => openPlayer({ live: true, ch, boxRect: findBox(trees.live, "live-preview") })
+          }),
+          createBox({
+            id: "live-btn-1", kind: "actionBtn", focusable: true, w: 210, h: 37,
+            meta: { nav: { zone: "rightPane", idx: 1 }, label: ch.fav ? "★ Quitar de favoritos" : "☆ Añadir a favoritos", primary: false },
+            action: () => { ch.fav = !ch.fav; dirty.live = true; dirty.home = true; showToast(ch.fav ? `★ ${ch.logo} añadido a favoritos` : "Quitado de favoritos"); }
+          })
+        ]
+      });
+
+      return createBox({
+        id: "live-root", x: X, y: Y, w: W, h: H, kind: "row", gap: 18,
+        children: [
+          createBox({ id: "live-left", kind: "col", w: leftW, gap: 8, children: leftChildren }),
+          createBox({ id: "live-right", kind: "col", w: rightW, gap: 12, children: [
+            createBox({ id: "live-preview", kind: "previewBox", h: previewH, meta: { ch } }),
+            detailCard
+          ] })
+        ]
+      });
+    }
+
+    function drawLiveDetailCard(proj, box, ch, off, withButtons) {
+      const x = box.x + off;
+      drawSdfRect(proj, x, box.y, box.w, box.h, 18, PAL.card, PAL.card, PAL.border, 1);
+      drawText(proj, ch.title, F_TITLE16, x + 18, box.y + 16, box.w - 150, PAL.text);
+      if (ch.fav) paintBadge(proj, x + box.w - 110, box.y + 14, 22, "★ FAVORITO", PAL.cyanBadgeBg, PAL.cyanBadgeBorder, PAL.cyan, F_BADGE, 8);
+      drawText(proj, `Canal ${ch.num} (${ch.logo}) · ${ch.ends} · Enter largo (~0.82s) alterna favorito`, F_META125, x + 18, box.y + 44, box.w - 36, PAL.muted);
+      if (withButtons) box.children.forEach((btn, i) => { btn.x = x + 18 + i * 200; btn.y = box.y + 74; });
+    }
+
+    function walkLive(proj, box) {
+      switch (box.kind) {
+        case "breadcrumb":
+          drawText(proj, box.meta.text, F_BREAD, box.x, box.y + 2, box.w, PAL.muted, 0.9);
+          break;
+        case "paneHeader": {
+          drawText(proj, "TV EN VIVO >", F_BREAD, box.x, box.y + 8, 110, PAL.muted, 0.9);
+          const lbl = box.meta.catLabel;
+          const cnt = `${box.meta.count} CANALES`;
+          const pillW = atlas.measure(lbl, F_PILL) + atlas.measure(cnt, F_BADGE) + 8 + 34;
+          drawSdfRect(proj, box.x + 118, box.y, pillW, 30, 15, PAL.violetPillBg, PAL.violetPillBg, PAL.violetPillBorder, 1);
+          drawText(proj, lbl, F_PILL, box.x + 130, box.y + 8, null, PAL.text);
+          const bw = paintBadge(proj, box.x + 118 + atlas.measure(lbl, F_PILL) + 24, box.y + 6, 19, cnt, PAL.cyanBadgeBg, PAL.cyanBadgeBorder, PAL.cyan, F_BADGE, 8);
+          break;
+        }
+        case "categoryItem": {
+          const { cat, count } = box.meta;
+          const isF = box.id === focusedIdFor("live");
+          const isActive = state.activeCategoryId === cat.id;
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 14, PAL.card, PAL.card, isF ? PAL.focusBorder : (isActive ? PAL.violetBorder : PAL.border), isF ? 2.5 : 1);
+          const label = `${cat.id === "favoritos" ? "★ " : ""}${cat.label}`;
+          drawText(proj, label, F_HOME, x + 14, y + h / 2 - 10, w - 74, isF ? PAL.cyan : PAL.text);
+          drawTextRight(proj, String(count), F_BADGE, x + w - 12, y + h / 2 - 9, 40, PAL.cyan);
+          break;
+        }
+        case "channelRow": {
+          if (box.meta.empty) {
+            drawSdfRect(proj, box.x, box.y, box.w, box.h, 14, PAL.card, PAL.card, PAL.border, 1);
+            drawWrappedText(proj, box.meta.empty, F_META125, box.x + 12, box.y + 12, box.w - 24, 18, PAL.muted, 3);
+            break;
+          }
+          const c = box.meta.ch;
+          const isF = box.focusable && box.id === focusedIdFor("live");
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 14, PAL.card, PAL.card, isF ? PAL.focusBorder : (box.meta.playing ? PAL.violetBorder : PAL.border), isF ? 2.5 : 1);
+          drawText(proj, c.num, F_NUM, x + 12, y + h / 2 - 9, 40, PAL.muted);
+          const lw = Math.max(atlas.measure(c.logo, F_LOGO) + 14, 54);
+          drawSdfRect(proj, x + 54, y + h / 2 - 12, lw, 24, 8, PAL.chipBg, PAL.chipBg, [0, 0, 0, 0], 0);
+          drawTextCenter(proj, c.logo, F_LOGO, x + 54 + lw / 2, y + h / 2 - 8, lw - 8, PAL.text);
+          const infoX = x + 54 + lw + 10;
+          const titleW = w - (infoX - x) - 118;
+          drawText(proj, `${c.title}${c.fav ? " ★" : ""}`, F_TITLE, infoX, y + 12, titleW, isF ? PAL.cyan : PAL.text);
+          paintProgress(proj, infoX, y + 36, titleW, c.prog);
+          drawTextRight(proj, "EN VIVO", F_LIVE, x + w - 12, y + 12, 110, PAL.redBadgeText);
+          drawTextRight(proj, `${c.prog}% · ${c.ends}`, F_META, x + w - 12, y + 32, 118, PAL.muted);
+          break;
+        }
+        case "previewBox": {
+          const ch = box.meta.ch;
+          drawSdfRect(proj, box.x, box.y, box.w, box.h, 18, [0.063, 0.145, 0.227, 1], [0.09, 0.075, 0.212, 1], PAL.border, 1, 0);
+          const tex = gradTex("previewbg", 200, 120, (ctx, tw, th) => {
+            const grad = ctx.createLinearGradient(0, 0, tw, th);
+            grad.addColorStop(0, "#10253a"); grad.addColorStop(1, "#171336");
+            ctx.fillStyle = grad; ctx.fillRect(0, 0, tw, th);
+          });
+          drawTexQuad(proj, tex, box.x + 1, box.y + 1, box.w - 2, box.h - 2, 0.96);
+          // pills top-right
+          let px = box.x + box.w - 12;
+          const tags = [["● EN VIVO", true], ["HD 1080p60", false], ["Español", false]];
+          for (let i = tags.length - 1; i >= 0; i--) {
+            const [t, isLive] = tags[i];
+            const tw = atlas.measure(t, isLive ? F_LIVE : F_BADGE) + 20;
+            px -= tw;
+            if (isLive) drawSdfRect(proj, px, box.y + 12, tw, 21, 6, PAL.redBadgeBg, PAL.redBadgeBg, PAL.redBadgeBorder, 1);
+            else drawSdfRect(proj, px, box.y + 12, tw, 21, 6, PAL.hudBg, PAL.hudBg, [1, 1, 1, 0.16], 1);
+            drawText(proj, t, isLive ? F_LIVE : F_BADGE, px + 10, box.y + 17, null, isLive ? PAL.redBadgeText : PAL.text);
+            px -= 6;
+          }
+          // center pitch (green radial, like a stadium mock)
+          const pw = box.w * 0.86, ph = box.h * 0.76;
+          const pxx = box.x + (box.w - pw) / 2, pyy = box.y + (box.h - ph) / 2;
+          const pitchTex = gradTex("pitch", 220, 140, (ctx, tw, th) => {
+            const rad = ctx.createRadialGradient(tw / 2, th / 2, 8, tw / 2, th / 2, tw * 0.62);
+            rad.addColorStop(0, "rgba(34,197,94,0.28)"); rad.addColorStop(1, "rgba(21,128,61,0.16)");
+            ctx.fillStyle = rad; ctx.fillRect(0, 0, tw, th);
+          });
+          drawSdfRect(proj, pxx, pyy, pw, ph, 12, [0.08, 0.28, 0.14, 0.2], [0.08, 0.28, 0.14, 0.2], [1, 1, 1, 0.28], 2);
+          drawTexQuad(proj, pitchTex, pxx + 2, pyy + 2, pw - 4, ph - 4, 1);
+          drawTextCenter(proj, `${ch.logo} · CANAL ${ch.num}`, '700 12px "Segoe UI", system-ui, sans-serif', box.x + box.w / 2, pyy + ph * 0.26, pw - 40, PAL.pitchLabel, 0.4);
+          const titleLines = wrapTextLines(ch.title, F_TITLE18, pw - 80, 2);
+          const ty = pyy + ph * 0.42 - (titleLines.length - 1) * 12;
+          titleLines.forEach((ln, i) => drawTextCenter(proj, ln, F_TITLE18, box.x + box.w / 2, ty + i * 24, pw - 60, PAL.text));
+          break;
+        }
+        case "detailCard": {
+          const ch = CHANNELS[state.playingChannelIdx] || CHANNELS[0];
+          if (livePanelAnim.active) {
+            const pr = Math.min(1, (performance.now() - livePanelAnim.t0) / 340);
+            const e = 1 - Math.pow(1 - pr, 3);
+            const slide = (box.w + 30) * e;
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(box.x - 8, TEX_H - (box.y + box.h + 8), box.w + 16, box.h + 16);
+            drawLiveDetailCard(proj, box, livePanelAnim.prevCh, -slide, false);
+            drawLiveDetailCard(proj, box, ch, (box.w + 30) - slide, true);
+            box.children.forEach(btn => walkLive(proj, btn));
+            gl.disable(gl.SCISSOR_TEST);
+          } else {
+            drawLiveDetailCard(proj, box, ch, 0, true);
+            box.children.forEach(btn => walkLive(proj, btn));
+          }
+          box._skipChildren = true;
+          break;
+        }
+        case "actionBtn": {
+          const isF = box.focusable && box.id === focusedIdFor("live");
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          if (box.meta.primary) drawSdfRect(proj, x, y, w, h, 11, [0.133, 0.827, 0.933, 0.25], [0.545, 0.361, 0.965, 0.25], isF ? PAL.focusBorder : PAL.btnPrimaryBorder, isF ? 2.5 : 1);
+          else drawSdfRect(proj, x, y, w, h, 11, PAL.btnBg, PAL.btnBg, isF ? PAL.focusBorder : PAL.btnBorder, isF ? 2.5 : 1);
+          drawText(proj, box.meta.label, F_BTN, x + 16, y + h / 2 - 9, w - 28, isF ? PAL.cyan : PAL.text);
+          break;
+        }
+      }
+      if (!box._skipChildren) box.children.forEach(c => walkLive(proj, c));
+    }
+
+    /* ---------- VOD walls (movies / series) — header + WebGL cylinder, as in #vodView ---------- */
+    function vodWrapRect() { return { x: 18, y: 58, w: 1404, h: 712 }; }
+    const vodAnim = {
+      movies: { col: 0, row: 0, velCol: 0, velRow: 0, weights: new Map() },
+      series: { col: 0, row: 0, velCol: 0, velRow: 0, weights: new Map() }
+    };
+    function resetVodOrbit(key) {
+      const st = vodAnim[key];
+      st.col = 0; st.row = 0; st.velCol = 0; st.velRow = 0;
+      state.vodIdx[key] = 0;
+      dirty[key] = true;
+    }
+
+    function buildVodTree(key) {
+      const wrap = vodWrapRect();
+      return createBox({
+        id: `${key}-root`, kind: "box", x: 0, y: 0, w: TEX_W, h: TEX_H,
+        children: [
+          createBox({ id: `${key}-header`, kind: "vodHeader", x: 18, y: 18, w: 1404, h: 30, meta: { key } }),
+          createBox({ id: `${key}-wrap`, kind: "vodWrap", x: wrap.x, y: wrap.y, w: wrap.w, h: wrap.h, meta: { key } }),
+          createBox({ id: `${key}-hud`, kind: "vodHud", x: wrap.x + 18, y: wrap.y + wrap.h - 52, w: 560, h: 38, meta: { key } })
+        ]
+      });
+    }
+
+    function walkVodChrome(proj, box) {
+      if (box.kind === "vodHeader") {
+        const isSeries = box.meta.key === "series";
+        paintBadge(proj, box.x, box.y, 30, isSeries ? "SERIES · MÁS VISTAS" : "PELÍCULAS · MÁS VISTAS", PAL.violetPillBg, PAL.violetPillBorder, PAL.text, F_PILL, 12);
+        const q = state.searchQuery.trim();
+        if (q) paintBadge(proj, box.x + atlas.measure(isSeries ? "SERIES · MÁS VISTAS" : "PELÍCULAS · MÁS VISTAS", F_PILL) + 34, box.y + 5, 24, `FILTRO: "${q}"`, PAL.cyanBadgeBg, PAL.cyanBadgeBorder, PAL.cyan, F_BADGE, 8);
+        drawTextRight(proj, state.cylinder3D ? "MODO: CILINDRO 3D (ARRASTRAR / OK DETALLE · BACK VOLVER)" : "MODO: GRILLA PLANA (ARRASTRAR / OK DETALLE · BACK VOLVER)", F_BREAD, box.x + box.w, box.y + 9, 620, PAL.muted, 0.9);
+      } else if (box.kind === "vodWrap") {
+        drawSdfRect(proj, box.x, box.y, box.w, box.h, 18, PAL.wrapBg, PAL.wrapBg, PAL.border, 1);
+      }
+      box.children.forEach(c => walkVodChrome(proj, c));
+    }
+    function walkVodHud(proj, box) {
+      if (box.kind === "vodHud") {
+        const list = getVodListFor(box.meta.key);
+        const isSeries = box.meta.key === "series";
+        const item = list[state.vodIdx[box.meta.key]] || list[0];
+        const label = item ? `${isSeries ? "Serie" : "Película"}: ${item.title}` : "Sin resultados";
+        const w = Math.min(box.w, atlas.measure(label, F_HOME) + 42);
+        drawSdfRect(proj, box.x, box.y, w, box.h, 12, PAL.hudBg, PAL.hudBg, [0.133, 0.827, 0.933, 0.35], 1);
+        drawText(proj, label, F_HOME, box.x + 14, box.y + 11, w - 28, PAL.text);
+      }
+      box.children.forEach(c => walkVodHud(proj, c));
+    }
+
+    function vodPosterTransform(key, idx) {
+      const st = vodAnim[key];
+      const vodIdx = Math.min(state.vodIdx[key], Math.max(0, getVodListFor(key).length - 1));
+      const cols = 4;
+      const col = idx % cols, row = Math.floor(idx / cols);
+      const relCol = col - st.col, relRow = row - st.row;
+      const fWeight = vodAnim[key].weights.get(getVodListFor(key)[idx]?.title) ?? (idx === vodIdx ? 1.0 : 0.0);
+      const distFactor = Math.max(0.76, 1.0 - Math.min(0.24, Math.abs(relCol) * 0.08));
+      const scaleBoost = (0.92 + fWeight * 0.14) * distFactor;
+      let x, y, z, rot;
+      if (state.cylinder3D) {
+        const angle = relCol * 0.44;
+        x = Math.sin(angle) * 4.3;
+        z = -3.45 + (1.0 - Math.cos(angle)) * (4.3 * 0.38);
+        rot = -angle;
+      } else {
+        x = relCol * 2.15; z = -3.75; rot = 0;
+      }
+      y = -relRow * 2.55;
+      return { model: buildModelMatrix(x, y, z, rot, 1.88 * scaleBoost, 2.34 * scaleBoost), fWeight, scaleBoost };
+    }
+
+    function renderCylinder(key) {
+      const wrap = vodWrapRect();
+      const list = getVodListFor(key);
+      if (!list.length) return;
+      const st = vodAnim[key];
+      const projC = persp(0.72, wrap.w / wrap.h, 0.1, 40);
+      gl.viewport(wrap.x, TEX_H - (wrap.y + wrap.h), wrap.w, wrap.h);
+      gl.useProgram(cylProg);
+      const posLoc = gl.getAttribLocation(cylProg, "aPos");
+      const uvLoc = gl.getAttribLocation(cylProg, "aUv");
+      gl.bindBuffer(gl.ARRAY_BUFFER, cylQuad);
+      gl.enableVertexAttribArray(posLoc); gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
+      gl.enableVertexAttribArray(uvLoc); gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
+      gl.uniformMatrix4fv(gl.getUniformLocation(cylProg, "uProj"), false, projC);
+      const angularStep = 0.44;
+      const order = list.map((_, i) => i).sort((a, b) => Math.abs(b - state.vodIdx[key]) - Math.abs(a - state.vodIdx[key]));
+      order.forEach(idx => {
+        const item = list[idx];
+        const t = vodPosterTransform(key, idx);
+        gl.uniformMatrix4fv(gl.getUniformLocation(cylProg, "uModel"), false, t.model);
+        gl.uniform3fv(gl.getUniformLocation(cylProg, "uColor"), new Float32Array(item.color));
+        gl.uniform1f(gl.getUniformLocation(cylProg, "uSelected"), t.fWeight);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      });
+      gl.viewport(0, 0, TEX_W, TEX_H);
+    }
+
+    // CPU projection of each poster into wall-texture coords (used for click picking)
+    function vodPosterRects(key) {
+      const wrap = vodWrapRect();
+      const list = getVodListFor(key);
+      if (!list.length) return [];
+      const f = 1 / Math.tan(0.36);
+      const aspect = wrap.w / wrap.h;
+      return list.map((item, idx) => {
+        const t = vodPosterTransform(key, idx);
+        const corners = [[-0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [0.5, 0.5]].map(([lx, ly]) => {
+          const p = transformPoint(t.model, lx, ly);
+          const wClip = -p[2];
+          if (wClip <= 0.001) return null;
+          const ndcX = (f / aspect) * p[0] / wClip;
+          const ndcY = f * p[1] / wClip;
+          return [wrap.x + (ndcX * 0.5 + 0.5) * wrap.w, wrap.y + (0.5 - ndcY * 0.5) * wrap.h];
+        });
+        if (corners.some(c => !c)) return { idx, x0: 0, y0: 0, x1: -1, y1: -1, corners: null };
+        const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+        return { idx, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), corners };
+      });
+    }
+
+    function updateVodAnim(key, dt, dragging) {
+      const st = vodAnim[key];
+      const list = getVodListFor(key);
+      if (!list.length) return false;
+      const cols = 4;
+      const vodIdx = Math.min(state.vodIdx[key], list.length - 1);
+      const targetCol = vodIdx % cols;
+      const targetRow = Math.floor(vodIdx / cols);
+      if (!dragging) {
+        st.velCol += ((targetCol - st.col) * 42.0 - st.velCol * 12.5) * dt;
+        st.col += st.velCol * dt;
+      } else {
+        st.velCol *= Math.exp(-dt * 6.0);
+      }
+      st.velRow += ((targetRow - st.row) * 42.0 - st.velRow * 12.5) * dt;
+      st.row += st.velRow * dt;
+
+      let animating = Math.abs(st.velCol) > 0.004 || Math.abs(st.col - targetCol) > 0.0008 ||
+                      Math.abs(st.velRow) > 0.004 || Math.abs(st.row - targetRow) > 0.0008;
+      const step = dt / 0.8;
+      list.forEach((item, idx) => {
+        const goal = idx === vodIdx ? 1.0 : 0.0;
+        const cur = st.weights.has(item.title) ? st.weights.get(item.title) : (idx === vodIdx ? 1.0 : 0.0);
+        const next = cur < goal ? Math.min(goal, cur + step) : Math.max(goal, cur - step);
+        if (Math.abs(next - cur) > 0.0002) animating = true;
+        st.weights.set(item.title, next);
+      });
+      return animating;
+    }
+
+    /* ---------- Detail wall (replicates #vodDetailView) ---------- */
+    function buildDetailTree() {
+      const it = state.detailItem || MOVIES[0];
+      const isSeries = Boolean(it.isSeries);
+      const rel = getRelatedOf(it);
+      const X = 52, Y = 64, W = 1356, H = 706;
+
+      const backW = Math.max(atlas.measure("← Volver al catálogo", F_BTN) + 34, 170);
+      const leftW = 600, gap = 24;
+      const playerW = W - 52 - leftW - gap; // inner padding 26 both sides
+      const relCardW = (W - 52 - 3 * 12) / 4;
+
+      const relatedCards = rel.map((relItem, i) => createBox({
+        id: `det-rel-${i}`, kind: "relatedCard", focusable: true,
+        meta: { nav: { zone: "detailRelated", idx: i }, item: relItem, isSeries },
+        action: () => { state.relatedIdx = i; state.zone = "detailRelated"; openImmersiveDetail({ ...relItem, isSeries }, state.prevSectionBeforeDetail); }
+      }));
+
+      const root = createBox({ id: "det-root", kind: "detailStage", x: X, y: Y, w: W, h: H, meta: { item: it, isSeries, rel }, children: [
+        // header
+        createBox({ id: "det-kind", kind: "kindBadge", x: X + 26, y: Y + 22, w: 120, h: 30, meta: { isSeries } }),
+        createBox({ id: "det-year", kind: "yearBadge", x: X + 26 + 132, y: Y + 22, w: 80, h: 24, meta: { year: it.year || "2025" } }),
+        createBox({ id: "det-back", kind: "actionBtn", focusable: true, x: X + W - 26 - backW, y: Y + 18, w: backW, h: 37, meta: { label: "← Volver al catálogo", primary: false, nav: { zone: "detailBack" } }, action: () => { state.zone = "detailBack"; selectWall(state.prevSectionBeforeDetail); } }),
+        // left column
+        createBox({ id: "det-title", kind: "detailTitle", x: X + 26, y: 0, w: leftW, h: 42, meta: { title: it.title } }),
+        createBox({ id: "det-ratings", kind: "ratingRow", x: X + 26, y: 0, w: leftW, h: 26, meta: { item: it } }),
+        createBox({ id: "det-syn", kind: "synopsis", x: X + 26, y: 0, w: leftW, h: 66, meta: { syn: it.syn } }),
+        createBox({ id: "det-play", kind: "actionBtn", focusable: true, x: X + 26, y: 0, w: 160, h: 37, meta: { label: "▶ Reproducir", primary: true, nav: { zone: "detailPlay" } }, action: () => toggleDetailPlaying() }),
+        createBox({ id: "det-fs", kind: "actionBtn", focusable: true, x: X + 26 + 176, y: 0, w: 200, h: 37, meta: { label: "⛶ Pantalla completa", primary: false, nav: { zone: "detailFs" } }, action: () => setDetailFullscreen(!state.detailFullscreen) }),
+        createBox({ id: "det-selectors", kind: "row", gap: 10, x: X + 26, y: 0, w: leftW, h: 58, children: [
+          createBox({ id: "det-lang", kind: "selectorBtn", focusable: true, w: (leftW - 20) / 3, h: 58, meta: { nav: { zone: "detailLang" }, label: "Idioma", value: () => LANGS[state.langIdx] }, action: () => cycleSelector("lang") }),
+          createBox({ id: "det-sub", kind: "selectorBtn", focusable: true, w: (leftW - 20) / 3, h: 58, meta: { nav: { zone: "detailSub" }, label: "Subtítulos", value: () => SUBS[state.subIdx] }, action: () => cycleSelector("sub") }),
+          createBox({ id: "det-res", kind: "selectorBtn", focusable: true, w: (leftW - 20) / 3, h: 58, meta: { nav: { zone: "detailRes" }, label: "Resolución", value: () => RES[state.resIdx] }, action: () => cycleSelector("res") })
+        ] }),
+        // player pane
+        createBox({ id: "det-player", kind: "playerPane", focusable: true, x: X + 26 + leftW + gap, y: 0, w: playerW, h: 360, meta: { item: it }, action: () => { state.zone = "detailPlayer"; setDetailFullscreen(true); } }),
+        // related strip
+        createBox({ id: "det-rel-title", kind: "sectionTitle", x: X + 26, y: 0, w: W - 52, h: 18, meta: { text: isSeries ? "Otras partes y series relacionadas" : "Títulos similares" } }),
+        createBox({ id: "det-rel-strip", kind: "grid", cols: 4, gap: 12, x: X + 26, y: 0, w: W - 52, h: 102, children: relatedCards })
+      ] });
+
+      // Vertical placement (grid align-items:center for the main area)
+      const headerH = 60;
+      const mainTop = Y + 22 + headerH;
+      const relBlockH = 128;
+      const mainBottom = Y + H - 22 - relBlockH - 14;
+      const mainH = mainBottom - mainTop;
+      const leftStack = [42, 14, 26, 14, 66, 14, 37, 14, 58];
+      const leftH = leftStack.reduce((a, b) => a + b, 0);
+      let ly = mainTop + Math.max(0, (mainH - leftH) / 2);
+      const title = findBox(root, "det-title"); title.y = ly;
+      findBox(root, "det-ratings").y = (ly += 42 + 14);
+      findBox(root, "det-syn").y = (ly += 26 + 14);
+      findBox(root, "det-play").y = (ly += 66 + 14);
+      findBox(root, "det-fs").y = ly;
+      findBox(root, "det-selectors").y = (ly += 37 + 14);
+      const player = findBox(root, "det-player");
+      player.y = mainTop + Math.max(0, (mainH - 360) / 2);
+      const relTitle = findBox(root, "det-rel-title");
+      relTitle.y = Y + H - 22 - relBlockH;
+      const strip = findBox(root, "det-rel-strip");
+      strip.y = relTitle.y + 26;
+      return root;
+    }
+
+    function walkDetail(proj, box) {
+      switch (box.kind) {
+        case "detailStage": {
+          const it = box.meta.item;
+          const c = it.color.map(v => Math.round(v * 255));
+          const tex = gradTex(`detailbg:${c.join(",")}`, 320, 180, (ctx, tw, th) => {
+            ctx.fillStyle = "#05070e"; ctx.fillRect(0, 0, tw, th);
+            const rad = ctx.createRadialGradient(tw * 0.38, th * 0.36, 10, tw * 0.38, th * 0.36, tw * 0.52);
+            rad.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},0.72)`);
+            rad.addColorStop(0.76, "rgba(5,7,14,0.98)");
+            rad.addColorStop(1, "rgba(5,7,14,1)");
+            ctx.fillStyle = rad; ctx.fillRect(0, 0, tw, th);
+            const linq = ctx.createLinearGradient(0, 0, tw, 0);
+            linq.addColorStop(0, "rgba(5,7,14,0.25)"); linq.addColorStop(0.62, "rgba(5,7,14,0.78)"); linq.addColorStop(1, "#05070e");
+            ctx.fillStyle = linq; ctx.fillRect(0, 0, tw, th);
+            const linv = ctx.createLinearGradient(0, 0, 0, th);
+            linv.addColorStop(0, "rgba(5,7,14,0.65)"); linv.addColorStop(0.45, "rgba(5,7,14,0.15)"); linv.addColorStop(1, "#05070e");
+            ctx.fillStyle = linv; ctx.fillRect(0, 0, tw, th);
+          });
+          drawTexQuad(proj, tex, box.x, box.y, box.w, box.h, 1);
+          drawSdfRect(proj, box.x, box.y, box.w, box.h, 20, [0, 0, 0, 0], [0, 0, 0, 0], PAL.border, 1);
+          break;
+        }
+        case "kindBadge": {
+          const w = atlas.measure(box.meta.isSeries ? "SERIE" : "PELÍCULA", F_PILL) + 26;
+          box.w = w;
+          drawSdfRect(proj, box.x, box.y, w, box.h, 15, PAL.violetPillBg, PAL.violetPillBg, PAL.violetPillBorder, 1);
+          drawText(proj, box.meta.isSeries ? "SERIE" : "PELÍCULA", F_PILL, box.x + 13, box.y + 8, null, PAL.text);
+          break;
+        }
+        case "yearBadge": {
+          const w = atlas.measure(String(box.meta.year), F_BADGE) + 20;
+          box.w = w;
+          drawSdfRect(proj, box.x, box.y + 3, w, box.h - 6, 9, PAL.cyanBadgeBg, PAL.cyanBadgeBg, PAL.cyanBadgeBorder, 1);
+          drawText(proj, String(box.meta.year), F_BADGE, box.x + 10, box.y + 9, null, PAL.cyan);
+          break;
+        }
+        case "detailTitle":
+          drawText(proj, box.meta.title, F_DETAIL_T, box.x, box.y, box.w, PAL.text);
+          break;
+        case "ratingRow": {
+          const pills = [`★ IMDb ${box.meta.item.imdb || "8.4"}`, `🍅 ${box.meta.item.rt || "90%"}`, "DOLBY VISION"];
+          let px = box.x;
+          pills.forEach(p => {
+            const w = atlas.measure(p, F_RATING) + 22;
+            drawSdfRect(proj, px, box.y, w, 26, 8, PAL.ratingBg, PAL.ratingBg, [0.133, 0.827, 0.933, 0.35], 1);
+            drawText(proj, p, F_RATING, px + 11, box.y + 7, null, "#e2e8f0");
+            px += w + 10;
+          });
+          break;
+        }
+        case "synopsis":
+          drawWrappedText(proj, box.meta.syn, F_SYN, box.x, box.y, box.w, 22, "#cbd5e1", 3);
+          break;
+        case "actionBtn": {
+          const isF = box.focusable && box.id === detailZoneBoxId();
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          if (box.meta.primary) drawSdfRect(proj, x, y, w, h, 11, [0.133, 0.827, 0.933, 0.25], [0.545, 0.361, 0.965, 0.25], isF ? PAL.focusBorder : PAL.btnPrimaryBorder, isF ? 2.5 : 1);
+          else drawSdfRect(proj, x, y, w, h, 11, PAL.btnBg, PAL.btnBg, isF ? PAL.focusBorder : PAL.btnBorder, isF ? 2.5 : 1);
+          drawText(proj, box.meta.label, F_BTN, x + 16, y + h / 2 - 9, w - 28, isF ? PAL.cyan : PAL.text);
+          break;
+        }
+        case "selectorBtn": {
+          const isF = box.focusable && box.id === detailZoneBoxId();
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 12, PAL.selBg, PAL.selBg, isF ? PAL.focusBorder : PAL.btnBorder, isF ? 2.5 : 1);
+          drawText(proj, box.meta.label.toUpperCase(), F_SEL_SMALL, x + 12, y + 10, w - 24, PAL.muted, 0.5);
+          drawText(proj, box.meta.value(), F_SEL_STRONG, x + 12, y + 30, w - 24, PAL.cyan);
+          break;
+        }
+        case "playerPane": {
+          const it = box.meta.item;
+          const isF = box.id === detailZoneBoxId();
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          const tex = gradTex("playerpane", 240, 150, (ctx, tw, th) => {
+            const rad = ctx.createRadialGradient(tw * 0.3, th * 0.3, 10, tw * 0.3, th * 0.3, tw * 0.75);
+            rad.addColorStop(0, "rgba(34,211,238,0.22)");
+            rad.addColorStop(1, "rgba(10,14,28,0.96)");
+            ctx.fillStyle = rad; ctx.fillRect(0, 0, tw, th);
+          });
+          drawTexQuad(proj, tex, x + 1, y + 1, w - 2, h - 2, 1);
+          drawSdfRect(proj, x, y, w, h, 18, [0, 0, 0, 0], [0, 0, 0, 0], isF ? PAL.focusBorder : [0.58, 0.64, 0.72, 0.28], isF ? 3 : 1);
+          drawSdfRect(proj, x + 18, y + 18, 108, 21, 6, PAL.redBadgeBg, PAL.redBadgeBg, PAL.redBadgeBorder, 1);
+          drawText(proj, "REPRODUCTOR", F_LIVE, x + 26, y + 23, null, PAL.redBadgeText);
+          drawTextRight(proj, `${RES[state.resIdx]} · ${LANGS[state.langIdx]}`, F_BADGE, x + w - 18, y + 23, 240, PAL.text);
+          const cx = x + w / 2;
+          drawSdfRect(proj, cx - 31, y + h / 2 - 40, 62, 62, 31, [0.133, 0.827, 0.933, 0.2], [0.133, 0.827, 0.933, 0.2], PAL.focusBorder, 2);
+          drawTextCenter(proj, state.detailPlaying ? "❚❚" : "▶", '700 22px "Segoe UI", system-ui, sans-serif', cx, y + h / 2 - 30, 60, PAL.cyan);
+          const status = state.detailFullscreen ? "Reproduciendo en pantalla completa · BACK para salir"
+            : state.detailPlaying ? "Reproduciendo · OK para pantalla completa" : "Listo · OK en reproductor para pantalla completa";
+          drawTextCenter(proj, status, '700 14px "Segoe UI", system-ui, sans-serif', cx, y + h / 2 + 34, w - 60, PAL.text);
+          paintProgress(proj, x + 18, y + h - 44, w - 36, it.progress || 12);
+          drawText(proj, it.progress ? `Continuar ${it.progress}% · ${it.resumeLabel || ""}` : "Inicio", F_META, x + 18, y + h - 34, w - 200, PAL.muted);
+          drawTextRight(proj, "BACK: salir de pantalla completa", F_META, x + w - 18, y + h - 34, 190, PAL.muted);
+          break;
+        }
+        case "relatedCard": {
+          const relItem = box.meta.item;
+          const isF = box.focusable && box.id === detailZoneBoxId();
+          const g = isF ? 3 : 0;
+          const x = box.x - g, y = box.y - g, w = box.w + g * 2, h = box.h + g * 2;
+          drawSdfRect(proj, x, y, w, h, 13, PAL.card, PAL.card, isF ? PAL.focusBorder : PAL.border, isF ? 2.5 : 1);
+          const c = relItem.color.map(v => Math.round(v * 255));
+          const thumb = gradTex(`relthumb:${c.join(",")}`, 160, 68, (ctx, tw, th) => {
+            const grad = ctx.createLinearGradient(0, 0, tw, th);
+            grad.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},0.78)`);
+            grad.addColorStop(1, "rgba(10,14,28,0.95)");
+            ctx.fillStyle = grad; ctx.fillRect(0, 0, tw, th);
+          });
+          drawTexQuad(proj, thumb, x + 1, y + 1, w - 2, 68, 1);
+          drawText(proj, box.meta.isSeries ? "SERIE" : "PELÍCULA", F_BADGE, x + 10, y + 50, w - 20, PAL.text, 0.4);
+          drawText(proj, relItem.title, F_HOME, x + 10, y + 76, w - 20, PAL.text);
+          break;
+        }
+        case "sectionTitle":
+          drawText(proj, box.meta.text.toUpperCase(), F_SEC, box.x, box.y, box.w, PAL.muted, 0.8);
+          break;
+        case "grid":
+          box.children.forEach(c => walkDetail(proj, c));
+          break;
+      }
+      if (box.kind !== "grid") box.children.forEach(c => walkDetail(proj, c));
+    }
+
+    function toggleDetailPlaying() {
+      state.detailPlaying = !state.detailPlaying;
+      dirty[state.prevSectionBeforeDetail] = true;
+      showToast(state.detailPlaying ? `Reproduciendo ${state.detailItem.title}` : "Pausado");
+    }
+    function cycleSelector(kind) {
+      if (kind === "lang") { state.langIdx = (state.langIdx + 1) % LANGS.length; showToast(`Idioma: ${LANGS[state.langIdx]}`); }
+      else if (kind === "sub") { state.subIdx = (state.subIdx + 1) % SUBS.length; showToast(`Subtítulos: ${SUBS[state.subIdx]}`); }
+      else { state.resIdx = (state.resIdx + 1) % RES.length; showToast(`Resolución: ${RES[state.resIdx]}`); }
+      dirty[state.prevSectionBeforeDetail] = true;
+    }
+    function setDetailFullscreen(fs) {
+      state.detailFullscreen = fs;
+      if (fs) {
+        state.detailPlaying = true;
+        state.zone = "detailPlayer";
+        const pb = findBox(trees[state.prevSectionBeforeDetail] || trees.movies || {}, "det-player");
+        openPlayer({ item: state.detailItem || MOVIES[0], boxRect: pb });
+      } else {
+        closePlayer();
+      }
+      dirty[state.prevSectionBeforeDetail] = true;
+    }
+    /* ---------- Card -> detail morph (mirrors the fullscreen player zoom) ---------- */
+    const detailMorph = { active: false, t0: 0, dur: 460, fromClip: null, toClip: null, fromCorners: null, toCorners: null, fromUv: null, toUv: null, toPanePending: false, tex: null };
+    const DETAIL_STAGE = { x: 52, y: 64, w: 1356, h: 706 }; // det-root panel in buildDetailTree
+    function detailMorphSource() {
+      if (state.section === "detail") {
+        const wk = state.prevSectionBeforeDetail; // the detail tree is stored under the wall key
+        const b = trees[wk] && findBox(trees[wk], "det-rel-" + state.relatedIdx);
+        return b && b.w ? { x: b.x, y: b.y, w: b.w, h: b.h } : null;
+      }
+      if (state.section === "home") {
+        const b = trees.home && findBox(trees.home, "home-r" + state.homeResumeIdx);
+        return b && b.w ? { x: b.x, y: b.y, w: b.w, h: b.h } : null;
+      }
+      if (isVodWall(state.section)) {
+        const r = vodPosterRects(state.section).find(rr => rr.idx === state.vodIdx[state.section]);
+        if (r && r.x1 > r.x0) return { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0, corners: r.corners };
+      }
+      return null;
+    }
+    function captureDetailMorph() {
+      const box = detailMorphSource();
+      if (!box) { detailMorph.active = false; return; }
+      if (!detailMorph.tex) {
+        detailMorph.tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, detailMorph.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      const srcKey = state.section === "detail" ? state.prevSectionBeforeDetail : state.section;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, wallFbo[srcKey].fbo);
+      gl.bindTexture(gl.TEXTURE_2D, detailMorph.tex);
+      gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, 0, TEX_W, TEX_H, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      detailMorph.fromClip = boxToClipRect(box);
+      detailMorph.toClip = boxToClipRect(DETAIL_STAGE);
+      detailMorph.toCorners = clipCorners(detailMorph.toClip);
+      // cylinder posters are perspective-projected inside the wall texture: morph their
+      // real corner quad so the flying card matches the pixels on screen exactly
+      detailMorph.fromCorners = box.corners
+        ? box.corners.map(([tx, ty]) => [(tx / TEX_W) * 2 - 1, 1 - (ty / TEX_H) * 2])
+        : clipCorners(detailMorph.fromClip);
+      detailMorph.fromUv = detailMorph.fromCorners; // identity sampling at t=0
+      detailMorph.toUv = clipCorners(detailMorph.fromClip); // captured region stretched at t=1
+      detailMorph.toPanePending = true; // land on the detail's own player pane once its tree exists
+      detailMorph.t0 = performance.now();
+      detailMorph.active = true;
+    }
+    function openImmersiveDetail(item, fromSection) {
+      state.prevSectionBeforeDetail = fromSection || state.section;
+      state.detailItem = item;
+      captureDetailMorph(); // must run before section/relatedIdx change: reads the browser layout
+      state.detailPlaying = false;
+      state.detailFullscreen = false;
+      $("fsPlayer").classList.remove("active");
+      state.relatedIdx = 0;
+      state.section = "detail";
+      state.zone = "detailPlay";
+      setSidebarOpen(false);
+      dirty[state.prevSectionBeforeDetail] = true;
+      updateDebug();
+    }
+
+    /* ---------- Fullscreen player: smooth zoom to the TV screen + sliding controls ---------- */
+    const player = {
+      active: false, t0: 0, phase: "zoom", closeT0: 0,
+      src: { x0: -1, y0: -1, x1: 1, y1: 1 },
+      item: null, isLive: false, ch: null,
+      playing: true, progress: 0, muted: false,
+      controls: false, controlsShowT0: 0
+    };
+    const controlsAnim = { y: 120, target: 120 };
+    const playerChips = [];
+    let playerDirty = true;
+    let playerUIAspect = 0;
+    const easeInOutCubic = q => q < 0.5 ? 4 * q * q * q : 1 - Math.pow(-2 * q + 2, 3) / 2;
+    const lerpRect = (a, b, t) => ({ x0: a.x0 + (b.x0 - a.x0) * t, y0: a.y0 + (b.y0 - a.y0) * t, x1: a.x1 + (b.x1 - a.x1) * t, y1: a.y1 + (b.y1 - a.y1) * t });
+    function clipCorners(rc) { return [[rc.x0, rc.y0], [rc.x1, rc.y0], [rc.x0, rc.y1], [rc.x1, rc.y1]]; }
+    function boxToClipRect(box) {
+      return {
+        x0: (box.x / TEX_W) * 2 - 1,
+        y0: 1 - ((box.y + box.h) / TEX_H) * 2,
+        x1: ((box.x + box.w) / TEX_W) * 2 - 1,
+        y1: 1 - (box.y / TEX_H) * 2
+      };
+    }
+    function openPlayer(opts) {
+      try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); } catch (err) {}
+      const box = opts.boxRect;
+      const filled = Math.abs(camera.dist - fillDistance()) < 0.06 && !wallTransit.active;
+      player.src = (box && filled) ? boxToClipRect(box) : { x0: -1, y0: -1, x1: 1, y1: 1 };
+      player.isLive = Boolean(opts.live);
+      player.ch = opts.ch || null;
+      player.item = opts.item || null;
+      player.progress = player.isLive ? (player.ch ? player.ch.prog : 0) : ((player.item && player.item.progress) || 12);
+      player.playing = true; player.muted = false;
+      player.active = true; player.phase = "zoom"; player.t0 = performance.now();
+      controlsAnim.y = 120; controlsAnim.target = 120; player.controls = false;
+      playerDirty = true;
+    }
+    function closePlayer() {
+      if (!player.active || player.phase === "closing") return;
+      if (performance.now() - player.t0 < 480) { finishPlayer(); return; }
+      player.phase = "closing"; player.closeT0 = performance.now();
+      hideControls();
+    }
+    function finishPlayer() {
+      player.active = false;
+      if (player.isLive) state.zone = "rightPane";
+      else {
+        state.detailFullscreen = false;
+        state.zone = "detailPlay";
+        dirty[state.prevSectionBeforeDetail] = true;
+      }
+      renderFocusStates();
+      updateDebug();
+    }
+    function showControls() { player.controls = true; player.controlsShowT0 = performance.now(); controlsAnim.target = 0; playerDirty = true; }
+    function hideControls() { player.controls = false; controlsAnim.target = 120; playerDirty = true; }
+    function playerChipAction(act) {
+      if (act === "exit") { closePlayer(); return; }
+      if (act === "toggle") player.playing = !player.playing;
+      else if (act === "mute") player.muted = !player.muted;
+      else if (act === "seekBack") player.progress = Math.max(0, player.progress - 10);
+      else if (act === "seekFwd") player.progress = Math.min(100, player.progress + 10);
+      playerDirty = true;
+    }
+    function renderPlayerUI() {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, playerFbo.fbo);
+      gl.viewport(0, 0, TEX_W, TEX_H);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const proj = ortho2D(TEX_W, TEX_H);
+      playerUIAspect = glCanvas.clientWidth / Math.max(1, glCanvas.clientHeight);
+      playerChips.length = 0;
+      const it = player.item, ch = player.ch;
+      const c = player.isLive ? [0.09, 0.3, 0.16] : ((it && it.color) || [0.14, 0.46, 0.78]);
+      const cc = c.map(v => Math.round(v * 255));
+      const art = gradTex(`plart:${cc.join(",")}`, 320, 180, (ctx, tw, th) => {
+        const rad = ctx.createRadialGradient(tw * 0.5, th * 0.4, 16, tw * 0.5, th * 0.4, tw * 0.85);
+        rad.addColorStop(0, `rgba(${cc[0]},${cc[1]},${cc[2]},0.6)`);
+        rad.addColorStop(1, "rgba(5,8,16,0.98)");
+        ctx.fillStyle = rad; ctx.fillRect(0, 0, tw, th);
+      });
+      drawSdfRect(proj, 0, 0, TEX_W, TEX_H, 0, [0.02, 0.03, 0.06, 1], [0.02, 0.03, 0.06, 1], [0, 0, 0, 0], 0);
+      drawTexQuad(proj, art, 0, 0, TEX_W, TEX_H, 1);
+      if (player.isLive) {
+        drawSdfRect(proj, 40, 38, 128, 26, 7, PAL.redBadgeBg, PAL.redBadgeBg, PAL.redBadgeBorder, 1);
+        drawText(proj, "\u25cf EN VIVO", F_LIVE, 50, 44, null, PAL.redBadgeText);
+        drawText(proj, `${ch.logo} · Canal ${ch.num} · ${ch.ends}`, F_META125, 182, 42, 800, PAL.muted);
+        drawText(proj, ch.title, '700 24px "Segoe UI", system-ui, sans-serif', 40, 74, 1160, PAL.text);
+      } else {
+        drawText(proj, it.title, '700 26px "Segoe UI", system-ui, sans-serif', 40, 40, 1160, PAL.text);
+        drawText(proj, `${it.year || ""}  ·  \u2605 IMDb ${it.imdb || "8.4"}  ·  ${RES[state.resIdx]} · ${LANGS[state.langIdx]}`, F_META125, 40, 80, 1160, PAL.muted);
+      }
+      if (!player.playing) {
+        const cAsp = glCanvas.clientWidth / Math.max(1, glCanvas.clientHeight);
+        const d = 88, cw = d * (TEX_W / TEX_H) / Math.max(0.5, cAsp); // ellipse in tex space -> circle on screen
+        const cyC = TEX_H / 2;
+        drawSdfRect(proj, TEX_W / 2 - cw / 2, cyC - d / 2, cw, d, d / 2, [0.05, 0.07, 0.13, 0.75], [0.05, 0.07, 0.13, 0.75], PAL.focusBorder, 2);
+        // calibrated optical centering: glyph ink sits ~6px right / 3px low of the requested position
+        drawTextCenter(proj, "\u25b6", '700 30px "Segoe UI", system-ui, sans-serif', TEX_W / 2 - 3, cyC - 18, Math.max(cw, 90), PAL.cyan);
+      }
+      const oy = controlsAnim.y;
+      if (oy < 119) {
+        const by = TEX_H - 148 + oy;
+        const scrim = gradTex("plscrim", 64, 128, (ctx, tw, th) => {
+          const g = ctx.createLinearGradient(0, 0, 0, th);
+          g.addColorStop(0, "rgba(4,6,12,0)"); g.addColorStop(1, "rgba(4,6,12,0.94)");
+          ctx.fillStyle = g; ctx.fillRect(0, 0, tw, th);
+        });
+        drawTexQuad(proj, scrim, 0, by - 30, TEX_W, 178, 1);
+        paintProgress(proj, 60, by + 24, TEX_W - 120, player.progress);
+        const timeLbl = player.isLive
+          ? `Siguiente: ${player.ch ? player.ch.next : ""}`
+          : `${player.progress ? "Continuar " + player.progress + "%" : "Inicio"}${it && it.resumeLabel ? " · " + it.resumeLabel : ""}`;
+        drawText(proj, timeLbl, F_META, 60, by + 40, 900, PAL.muted);
+        drawTextRight(proj, player.playing ? "Reproduciendo" : "Pausado", F_META, TEX_W - 60, by + 40, 260, player.playing ? "#86efac" : "#fca5a5");
+        const chips = [
+          { label: "\u221210s", act: "seekBack" },
+          { label: player.playing ? "\u275a\u275a Pausa" : "\u25b6 Play", act: "toggle" },
+          { label: "+10s", act: "seekFwd" },
+          { label: player.muted ? "Activar sonido" : "Silenciar", act: "mute" },
+          { label: "\u2646 Salir de pantalla completa", act: "exit" }
+        ];
+        let cx2 = 60;
+        chips.forEach(cp => {
+          const w = atlas.measure(cp.label, F_BTN) + 36;
+          drawSdfRect(proj, cx2, by + 66, w, 42, 12, [1, 1, 1, 0.07], [1, 1, 1, 0.07], [0.58, 0.64, 0.72, 0.3], 1);
+          drawTextCenter(proj, cp.label, F_BTN, cx2 + w / 2, by + 78, w - 12, PAL.text);
+          playerChips.push({ x: cx2, y: by + 66, w, h: 42, act: cp.act });
+          cx2 += w + 14;
+        });
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      playerDirty = false;
+    }
+    function drawOverlayQuad(R, tex, uvRect, alpha) {
+      gl.useProgram(quadProg);
+      const aPos = gl.getAttribLocation(quadProg, "aPos"), aUv = gl.getAttribLocation(quadProg, "aUv");
+      const P = Array.isArray(R)
+        ? [R[0][0], R[0][1], 0, R[1][0], R[1][1], 0, R[2][0], R[2][1], 0, R[3][0], R[3][1], 0]
+        : [R.x0, R.y0, 0, R.x1, R.y0, 0, R.x0, R.y1, 0, R.x1, R.y1, 0];
+      const toUv = c => [(c[0] + 1) / 2, (1 - c[1]) / 2];
+      const UV = Array.isArray(uvRect)
+        ? uvRect.flatMap(toUv)
+        : uvRect
+          ? [(uvRect.x0 + 1) / 2, (1 - uvRect.y1) / 2, (uvRect.x1 + 1) / 2, (1 - uvRect.y1) / 2,
+             (uvRect.x0 + 1) / 2, (1 - uvRect.y0) / 2, (uvRect.x1 + 1) / 2, (1 - uvRect.y0) / 2]
+          : [0, 0, 1, 0, 0, 1, 1, 1];
+      gl.bindBuffer(gl.ARRAY_BUFFER, roomPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(P), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, roomUvBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(UV), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(gl.getUniformLocation(quadProg, "uMVP"), false, IDENT4);
+      gl.uniform1f(gl.getUniformLocation(quadProg, "uAlpha"), alpha === undefined ? 1 : alpha);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    function drawPlayerQuad(R) { drawOverlayQuad(R, playerFbo.tex, null, 1); }
+
+    /* ---------- Rasterization dispatch ---------- */
+    function rasterizeWall(key) {
+      const detailActive = state.section === "detail" && state.prevSectionBeforeDetail === key;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, wallFbo[key].fbo);
+      gl.viewport(0, 0, TEX_W, TEX_H);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const proj = ortho2D(TEX_W, TEX_H);
+      const wallBgTex = gradTex("wallbg", 64, 128, (ctx, w, h) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, "#0b1220"); g.addColorStop(0.45, "#0d1526"); g.addColorStop(1, "#080d18");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      });
+      drawTexQuad(proj, wallBgTex, 0, 0, TEX_W, TEX_H, 1);
+      let tree;
+      if (detailActive) tree = buildDetailTree();
+      else if (key === "home") tree = buildHomeTree();
+      else if (key === "live") tree = buildLiveTree();
+      else tree = buildVodTree(key);
+      layoutBox(tree);
+      trees[key] = tree;
+      hits[key] = collectFocusables(tree);
+
+      if (detailActive) walkDetail(proj, tree);
+      else if (key === "home") walkHome(proj, tree);
+      else if (key === "live") walkLive(proj, tree);
+      else {
+        walkVodChrome(proj, tree);
+        renderCylinder(key);
+        walkVodHud(proj, tree);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      dirty[key] = false;
+      rebuilds.n++;
+    }
+
+    /* ---------- Camera + main loop ---------- */
+    const camera = {
+      yaw: WALL_ANGLES.home,
+      targetYaw: WALL_ANGLES.home,
+      dist: 4.56,
+      targetDist: 4.56,
+      mode: "fill", // fill = screen fills the TV, room hidden | free = wheel zoom
+      fov() { return 0.6648; },
+      wallDist() { return this.dist; }
+    };
+    const FILL_FOV = 0.6648;
+    function fillDistance() {
+      const r = glCanvas.getBoundingClientRect();
+      const asp = Math.max(0.5, r.width / Math.max(1, r.height));
+      const th = Math.tan(FILL_FOV / 2);
+      return Math.max((SH / 2) / th, (SW / 2) / (th * asp)) + 0.002;
+    }
+    /* Cinematic wall switch: zoom out while rotating, then zoom in to fill */
+    const wallTransit = { active: false, t0: 0, fromYaw: 0, toYaw: 0, fromDist: 0, wide: 7.6, outDur: 0.45, holdDur: 0.42 };
+    function startWallTransition(key) {
+      wallTransit.active = true;
+      wallTransit.t0 = performance.now();
+      wallTransit.fromYaw = camera.yaw;
+      wallTransit.toYaw = camera.yaw + shortestDiff(WALL_ANGLES[key], camera.yaw);
+      wallTransit.fromDist = camera.dist;
+      wallTransit.wide = Math.max(7.6, Math.min(9.0, Math.max(wallTransit.fromDist, 7.9)));
+      wallTransit.outDur = wallTransit.fromDist < wallTransit.wide - 0.1 ? 0.45 : 0;
+      wallTransit.holdDur = 0.42;
+      camera.targetYaw = wallTransit.toYaw;
+      camera.mode = "transit";
+    }
+    /* ---------- 3D studio room (modeled after the reference stage photo) ---------- */
+    const TAU = Math.PI * 2;
+    const D2R = Math.PI / 180;
+    const roomPosBuf = gl.createBuffer();
+    const roomUvBuf = gl.createBuffer();
+    const wpt = (t, r, y) => [Math.sin(t) * r, y, -Math.cos(t) * r];
+
+    function worldQuad(mvp, tex, P, UV, alpha) {
+      const wq = w => mvp[3] * P[w] + mvp[7] * P[w + 1] + mvp[11] * P[w + 2] + mvp[15];
+      if (wq(0) < 1 || wq(3) < 1 || wq(6) < 1 || wq(9) < 1) return;
+      gl.useProgram(quadProg);
+      const aPos = gl.getAttribLocation(quadProg, "aPos"), aUv = gl.getAttribLocation(quadProg, "aUv");
+      gl.bindBuffer(gl.ARRAY_BUFFER, roomPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(P), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, roomUvBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(UV), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+      gl.uniformMatrix4fv(gl.getUniformLocation(quadProg, "uMVP"), false, mvp);
+      gl.uniform1f(gl.getUniformLocation(quadProg, "uAlpha"), alpha === undefined ? 1 : alpha);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // vertical band hugging a cylinder (y0/y1: number or fn(angle))
+    function roomBand(mvp, tex, r, y0, y1, t0, t1, segs, uRep, alpha) {
+      const yv = (row, t) => (typeof row === "function" ? row(t) : row);
+      for (let i = 0; i < segs; i++) {
+        const a = t0 + (t1 - t0) * i / segs, b = t0 + (t1 - t0) * (i + 1) / segs;
+        const p0 = wpt(a, r, yv(y0, a)), p1 = wpt(b, r, yv(y0, b));
+        const p2 = wpt(a, r, yv(y1, a)), p3 = wpt(b, r, yv(y1, b));
+        const u0 = (a / TAU) * uRep, u1 = (b / TAU) * uRep;
+        worldQuad(mvp, tex, [...p0, ...p1, ...p2, ...p3], [u0, 1, u1, 1, u0, 0, u1, 0], alpha);
+      }
+    }
+
+    // horizontal ring / disc face (planar uv from world x,z)
+    function roomRing(mvp, tex, r0, r1, y, t0, t1, segs, uvR, alpha) {
+      for (let i = 0; i < segs; i++) {
+        const a = t0 + (t1 - t0) * i / segs, b = t0 + (t1 - t0) * (i + 1) / segs;
+        const p0 = wpt(a, r0, y), p1 = wpt(b, r0, y), p2 = wpt(a, r1, y), p3 = wpt(b, r1, y);
+        const q = p => [p[0] / uvR + 0.5, p[2] / uvR + 0.5];
+        worldQuad(mvp, tex, [...p0, ...p1, ...p2, ...p3], [...q(p0), ...q(p1), ...q(p2), ...q(p3)], alpha);
+      }
+    }
+
+    // quad on a screen-wall plane (local cx, cy = center offset, w/h = size)
+    function wallPlaneQuad(mvp, tex, A, r, cx, cy, w, h, alpha) {
+      const cA = Math.cos(A), sA = Math.sin(A);
+      const C = [sA * r + cx * cA, cy, -cA * r + cx * sA];
+      const hw = w / 2, hh = h / 2;
+      const P = [
+        C[0] - cA * hw, C[1] - hh, C[2] - sA * hw,
+        C[0] + cA * hw, C[1] - hh, C[2] + sA * hw,
+        C[0] - cA * hw, C[1] + hh, C[2] - sA * hw,
+        C[0] + cA * hw, C[1] + hh, C[2] + sA * hw
+      ];
+      worldQuad(mvp, tex, P, [0, 1, 1, 1, 0, 0, 1, 0], alpha);
+    }
+
+    const SOLIDCACHE = {};
+    function solidTex(key, color) {
+      if (SOLIDCACHE[key]) return SOLIDCACHE[key];
+      return SOLIDCACHE[key] = gradTex(key, 4, 4, (ctx) => { ctx.fillStyle = color; ctx.fillRect(0, 0, 4, 4); });
+    }
+    function glowTexRoom(key, rgb) {
+      return gradTex(key, 128, 128, (ctx, w, h) => {
+        const g = ctx.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
+        g.addColorStop(0, `rgba(${rgb},0.85)`); g.addColorStop(0.4, `rgba(${rgb},0.28)`); g.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      });
+    }
+
+    const roomT = {
+      floor: gradTex("rmFloor", 1024, 1024, (ctx, w, h) => {
+        ctx.fillStyle = "#10141f"; ctx.fillRect(0, 0, w, h);
+        const n = 8, s = w / n;
+        for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+          const v = 17 + Math.random() * 9;
+          ctx.fillStyle = `rgb(${v | 0},${(v + 7) | 0},${(v + 19) | 0})`;
+          ctx.fillRect(i * s + 2, j * s + 2, s - 4, s - 4);
+        }
+        for (let i = 0; i < 2400; i++) {
+          ctx.fillStyle = `rgba(190,205,230,${(Math.random() * 0.05).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+        }
+        const rg = ctx.createRadialGradient(w / 2, h / 2, w * 0.18, w / 2, h / 2, w * 0.5);
+        rg.addColorStop(0, "rgba(0,0,0,0)"); rg.addColorStop(0.72, "rgba(0,0,0,0)"); rg.addColorStop(1, "rgba(255,190,80,0.10)");
+        ctx.fillStyle = rg; ctx.fillRect(0, 0, w, h);
+      }),
+      wall: gradTex("rmWall", 512, 512, (ctx, w, h) => {
+        ctx.fillStyle = "#1b1d24"; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 6; i++) {
+          const x = (i + 0.5) * w / 6 + (Math.random() * 6 - 3);
+          ctx.fillStyle = "rgba(8,9,12,0.85)"; ctx.fillRect(x, 0, 3, h);
+          ctx.fillStyle = "rgba(90,95,108,0.20)"; ctx.fillRect(x + 3, 0, 2, h);
+        }
+        for (let i = 0; i < 1600; i++) {
+          ctx.fillStyle = `rgba(150,150,160,${(Math.random() * 0.06).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+        }
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, "rgba(0,0,0,0.55)"); g.addColorStop(0.35, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,0.5)");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      }),
+      navy: gradTex("rmNavy", 256, 256, (ctx, w, h) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, "#0d1524"); g.addColorStop(0.55, "#0a101d"); g.addColorStop(1, "#070b14");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 500; i++) {
+          ctx.fillStyle = `rgba(120,140,180,${(Math.random() * 0.04).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+        }
+      }),
+      col: gradTex("rmCol", 128, 256, (ctx, w, h) => {
+        ctx.fillStyle = "#2a2622"; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 700; i++) {
+          ctx.fillStyle = Math.random() > 0.5 ? `rgba(210,190,160,${(Math.random() * 0.10).toFixed(3)})` : `rgba(0,0,0,${(Math.random() * 0.16).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2 + Math.random() * 3, 2 + Math.random() * 4);
+        }
+        const g = ctx.createLinearGradient(0, 0, w, 0);
+        g.addColorStop(0, "rgba(0,0,0,0.5)"); g.addColorStop(0.25, "rgba(0,0,0,0)"); g.addColorStop(0.75, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,0.5)");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      }),
+      plat: gradTex("rmPlat", 512, 512, (ctx, w, h) => {
+        ctx.fillStyle = "#3c414e"; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 900; i++) {
+          ctx.fillStyle = Math.random() > 0.5 ? `rgba(190,200,220,${(Math.random() * 0.08).toFixed(3)})` : `rgba(10,12,18,${(Math.random() * 0.10).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2 + Math.random() * 3, 1 + Math.random() * 2);
+        }
+        ctx.fillStyle = "#4a5060"; ctx.globalCompositeOperation = "source-over"; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 500; i++) {
+          ctx.fillStyle = `rgba(200,205,220,${(Math.random() * 0.07).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2 + Math.random() * 2, 2);
+        }
+        const rg = ctx.createRadialGradient(w / 2, h / 2, w * 0.30, w / 2, h / 2, w * 0.5);
+        rg.addColorStop(0, "rgba(255,228,175,0.14)"); rg.addColorStop(1, "rgba(255,228,175,0.02)");
+        ctx.fillStyle = rg; ctx.fillRect(0, 0, w, h);
+      }),
+      dark: gradTex("rmDark", 64, 64, (ctx, w, h) => {
+        ctx.fillStyle = "#0b0d13"; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 160; i++) {
+          ctx.fillStyle = `rgba(120,130,150,${(Math.random() * 0.05).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+        }
+      }),
+      truss: gradTex("rmTruss", 64, 64, (ctx, w, h) => {
+        ctx.fillStyle = "#191d26"; ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = "#2c3342"; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(0, h); ctx.lineTo(w, 0); ctx.moveTo(0, 0); ctx.lineTo(w, h); ctx.stroke();
+      }),
+      ceil: gradTex("rmCeil", 128, 128, (ctx, w, h) => {
+        ctx.fillStyle = "#06070c"; ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 200; i++) {
+          ctx.fillStyle = `rgba(90,100,120,${(Math.random() * 0.05).toFixed(3)})`;
+          ctx.fillRect(Math.random() * w, Math.random() * h, 2, 2);
+        }
+      }),
+      beam: gradTex("rmBeam", 64, 256, (ctx, w, h) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, "rgba(190,215,255,0.9)"); g.addColorStop(1, "rgba(190,215,255,0)");
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      })
+    };
+    function tubeTexRoom(key, rgb, capU) {
+      return gradTex(key, 64, 256, (ctx, w, h) => {
+        const g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, `rgba(${rgb},0)`);
+        g.addColorStop(0.09, `rgba(${rgb},0.95)`);
+        g.addColorStop(0.91, `rgba(${rgb},0.95)`);
+        g.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        if (capU) {
+          ctx.globalCompositeOperation = "destination-in";
+          const g2 = ctx.createLinearGradient(0, 0, w, 0);
+          g2.addColorStop(0, "rgba(0,0,0,0)"); g2.addColorStop(0.2, "rgba(0,0,0,1)");
+          g2.addColorStop(0.8, "rgba(0,0,0,1)"); g2.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = g2; ctx.fillRect(0, 0, w, h);
+          ctx.globalCompositeOperation = "source-over";
+        }
+      });
+    }
+    const tubeY = tubeTexRoom("rmTubeY", "255,199,92", false);
+    const tubeG = tubeTexRoom("rmTubeG", "74,233,131", false);
+    const tubeB = tubeTexRoom("rmTubeB", "96,178,255", false);
+    const tubeYc = tubeTexRoom("rmTubeYc", "255,199,92", true);
+    const tubeGc = tubeTexRoom("rmTubeGc", "74,233,131", true);
+    const tubeBc = tubeTexRoom("rmTubeBc", "96,178,255", true);
+    const coneTex = gradTex("rmCone", 128, 128, (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, "rgba(208,226,255,0.9)");
+      g.addColorStop(0.45, "rgba(208,226,255,0.30)");
+      g.addColorStop(1, "rgba(208,226,255,0)");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "destination-in";
+      const g2 = ctx.createLinearGradient(0, 0, w, 0);
+      g2.addColorStop(0, "rgba(0,0,0,0)"); g2.addColorStop(0.3, "rgba(0,0,0,1)");
+      g2.addColorStop(0.7, "rgba(0,0,0,1)"); g2.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g2; ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = "source-over";
+    });
+    const poolTex = gradTex("rmPool", 128, 128, (ctx, w, h) => {
+      const g = ctx.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2);
+      g.addColorStop(0, "rgba(255,214,140,0.55)");
+      g.addColorStop(0.5, "rgba(255,214,140,0.18)");
+      g.addColorStop(1, "rgba(255,214,140,0)");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    });
+    const glowY = glowTexRoom("rmGlowY", "255,196,80");
+    const glowG = glowTexRoom("rmGlowG", "70,230,120");
+    const glowB = glowTexRoom("rmGlowB", "80,170,255");
+    const solidY = solidTex("rmSY", "#ffc45a"), solidG = solidTex("rmSG", "#3fe27a"), solidB = solidTex("rmSB", "#4fa8ff"), solidW = solidTex("rmSW", "#cfe2ff");
+
+    const ROOM = {
+      screenAngles: [0, 120, 240, 300].map(d => d * D2R),
+      gapAngles: [60, 180, 270, 330].map(d => d * D2R),
+      floorR: 7.1, floorY: -1.75,
+      wallR: 6.7, wallY0: -1.75, wallY1: 2.62,
+      navyR: 6.0, navyY0: -1.62, navyY1: 1.94,
+      colR: 6.28, colHalf: 0.30,
+      platR0: 4.60, platR1: 5.83, platY: -1.62,
+      ringY: t => 2.5 - 0.55 * (0.5 - 0.5 * Math.cos(t * 3)),
+      ringRs: [4.5, 5.4, 6.15]
+    };
+
+    function drawRoomOpaque(vp) {
+      roomBand(vp, roomT.dark, 7.1, -1.75, 3.3, 0, TAU, 40, 10, 1);
+      roomBand(vp, roomT.wall, 6.7, -1.75, 2.62, 0, TAU, 48, 12, 1);
+      roomRing(vp, roomT.ceil, 0.2, 7.1, 3.3, 0, TAU, 40, 7.1, 1);
+      roomRing(vp, roomT.floor, 0.2, 7.1, -1.75, 0, TAU, 48, 7.1, 1);
+      roomBand(vp, roomT.navy, 6.0, -1.62, 1.94, 0, TAU, 48, 18, 1);
+      for (const A of ROOM.gapAngles) {
+        const d = Math.asin(ROOM.colHalf / ROOM.colR);
+        roomBand(vp, roomT.col, ROOM.colR, ROOM.floorY, ROOM.wallY1, A - d, A + d, 1, 1, 1);
+      }
+      roomRing(vp, roomT.plat, ROOM.platR0, ROOM.platR1, ROOM.platY, 0, TAU, 48, 7.1, 1);
+      roomBand(vp, roomT.dark, ROOM.platR1, ROOM.platY, ROOM.floorY, 0, TAU, 48, 10, 1);
+      roomBand(vp, roomT.dark, ROOM.platR0, ROOM.platY, ROOM.floorY, 0, TAU, 48, 10, 1);
+      roomBand(vp, roomT.truss, 6.58, 2.62, 2.80, 0, TAU, 48, 60, 1);
+    }
+
+    // Room neon BEHIND the screens: drawn before the wall quads so it can
+    // never paint over the screen content when a wall fills the TV.
+    function drawRoomBack(vp, tSec) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      const pulse = 0.9 + 0.1 * Math.sin(tSec * 1.7);
+      // neon tube strips on the columns (amber wide + green/blue thin)
+      for (const A of ROOM.gapAngles) {
+        const strip = (off, wW, glow, core, alpha) => {
+          const r = ROOM.colR - 0.06;
+          roomBand(vp, glow, r, -1.25, 2.3, A + (off - wW * 2.2) / r, A + (off + wW * 2.2) / r, 1, 1, alpha * 0.4 * pulse);
+          roomBand(vp, core, r, -1.2, 2.25, A + (off - wW) / r, A + (off + wW) / r, 1, 1, alpha);
+        };
+        strip(0, 0.055, glowY, tubeY, 0.95);
+        strip(-0.26, 0.026, glowG, tubeG, 0.85);
+        strip(0.26, 0.026, glowB, tubeB, 0.85);
+      }
+      // amber tubes rising above each screen + horizontal run across the upper wall
+      for (const A of ROOM.screenAngles) {
+        for (const off of [-0.62, 0.62]) {
+          const t = A + off / ROOM.wallR;
+          roomBand(vp, glowY, ROOM.wallR - 0.04, 1.98, 2.56, t - 0.02, t + 0.02, 1, 1, 0.65 * pulse);
+          roomBand(vp, tubeY, ROOM.wallR - 0.05, 2.02, 2.52, t - 0.008, t + 0.008, 1, 1, 0.9);
+        }
+      }
+      roomBand(vp, tubeY, ROOM.wallR - 0.05, 2.30, 2.326, 0, TAU, 48, 1, 0.5 * pulse);
+      // undulating ceiling rings (green / amber / blue tubes)
+      ROOM.ringRs.forEach((r, i) => {
+        const core = i === 0 ? tubeG : i === 1 ? tubeY : tubeB;
+        const glow = i === 0 ? glowG : i === 1 ? glowY : glowB;
+        roomBand(vp, glow, r, t => ROOM.ringY(t) - 0.13, t => ROOM.ringY(t) + 0.19, 0, TAU, 48, 1, 0.3 * pulse);
+        roomBand(vp, core, r, t => ROOM.ringY(t) - 0.024, t => ROOM.ringY(t) + 0.024, 0, TAU, 64, 1, 0.92);
+      });
+      // 16 spotlights on the truss with volumetric cones + light pools on the stage
+      for (let k = 0; k < 16; k++) {
+        const t = k * TAU / 16 + 0.19;
+        roomBand(vp, glowB, 6.5, 2.44, 2.80, t - 0.07, t + 0.07, 1, 1, 0.4);
+        roomBand(vp, glowB, 6.5, 2.52, 2.74, t - 0.028, t + 0.028, 1, 1, 0.9);
+        const p0 = wpt(t, 6.43, 2.50), p1 = wpt(t, 6.57, 2.50), p2 = wpt(t, 5.25, -1.60), p3 = wpt(t, 5.95, -1.60);
+        worldQuad(vp, coneTex, [...p0, ...p1, ...p2, ...p3], [0, 0, 1, 0, 0, 1, 1, 1], 0.15);
+        const cA = Math.cos(t), sA = Math.sin(t);
+        const ap = wpt(t, 6.5, 2.50), bp = wpt(t, 5.6, -1.60);
+        const q0 = [ap[0] - cA * 0.07, ap[1], ap[2] - sA * 0.07], q1 = [ap[0] + cA * 0.07, ap[1], ap[2] + sA * 0.07];
+        const q2 = [bp[0] - cA * 0.35, bp[1], bp[2] - sA * 0.35], q3 = [bp[0] + cA * 0.35, bp[1], bp[2] + sA * 0.35];
+        worldQuad(vp, coneTex, [...q0, ...q1, ...q2, ...q3], [0, 0, 1, 0, 0, 1, 1, 1], 0.12);
+        const pa = wpt(t - 0.11, 5.0, -1.618), pb = wpt(t + 0.11, 5.0, -1.618);
+        const pc = wpt(t - 0.11, 6.1, -1.618), pd = wpt(t + 0.11, 6.1, -1.618);
+        worldQuad(vp, poolTex, [...pa, ...pb, ...pc, ...pd], [0, 0, 1, 0, 0, 1, 1, 1], 0.22);
+      }
+      // glowing stage rim (tube) + step stripes on the riser
+      roomBand(vp, glowY, ROOM.platR0 - 0.02, ROOM.platY - 0.15, ROOM.platY + 0.06, 0, TAU, 48, 1, 0.5 * pulse);
+      roomBand(vp, tubeY, ROOM.platR0 - 0.01, ROOM.platY - 0.036, ROOM.platY + 0.014, 0, TAU, 48, 1, 1);
+      roomBand(vp, tubeB, ROOM.platR0 - 0.02, ROOM.platY - 0.058, ROOM.platY - 0.034, 0, TAU, 48, 1, 0.9);
+      roomBand(vp, tubeY, ROOM.platR0 - 0.02, ROOM.platY - 0.108, ROOM.platY - 0.084, 0, TAU, 48, 1, 0.85);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
+
+    // Room neon IN FRONT of the screens: the neon frames (radius 5.8 - only in
+    // front of the wall surface while the camera is zoomed out past them)
+    function drawRoomFront(vp, tSec) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      const pulse = 0.9 + 0.1 * Math.sin(tSec * 1.7);
+      // neon tube frames around every screen (green outer, blue inner) with glowing corner caps
+      const fr = camera.wallDist() - 0.06;
+      for (const A of ROOM.screenAngles) {
+        const half = SW / 2 + 0.30, halfH = SH / 2 + 0.30, th = 0.042;
+        wallPlaneQuad(vp, glowG, A, fr, 0, halfH, SW + 1.0, 0.42, 0.42);
+        wallPlaneQuad(vp, glowG, A, fr, 0, -halfH, SW + 1.0, 0.42, 0.42);
+        wallPlaneQuad(vp, glowG, A, fr, -half, 0, 0.42, SH + 1.0, 0.42);
+        wallPlaneQuad(vp, glowG, A, fr, half, 0, 0.42, SH + 1.0, 0.42);
+        for (const sx of [-1, 1]) for (const sy of [-1, 1])
+          wallPlaneQuad(vp, glowG, A, fr, sx * half, sy * halfH, 0.34, 0.34, 0.75 * pulse);
+        wallPlaneQuad(vp, tubeGc, A, fr, 0, halfH, SW + 0.6, th, 0.95 * pulse);
+        wallPlaneQuad(vp, tubeGc, A, fr, 0, -halfH, SW + 0.6, th, 0.95 * pulse);
+        wallPlaneQuad(vp, tubeGc, A, fr, -half, 0, th, SH + 0.6, 0.95 * pulse);
+        wallPlaneQuad(vp, tubeGc, A, fr, half, 0, th, SH + 0.6, 0.95 * pulse);
+        const ih = halfH - 0.16, iw = half - 0.16;
+        wallPlaneQuad(vp, tubeBc, A, fr, 0, ih, SW + 0.28, 0.03, 0.85);
+        wallPlaneQuad(vp, tubeBc, A, fr, 0, -ih, SW + 0.28, 0.03, 0.85);
+        wallPlaneQuad(vp, tubeBc, A, fr, -iw, 0, 0.03, SH + 0.28, 0.85);
+        wallPlaneQuad(vp, tubeBc, A, fr, iw, 0, 0.03, SH + 0.28, 0.85);
+        for (const sx of [-1, 1]) for (const sy of [-1, 1])
+          wallPlaneQuad(vp, glowB, A, fr, sx * iw, sy * ih, 0.16, 0.16, 0.5);
+      }
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
+
+    const shortestDiff = (target, current) => {
+      let d = (target - current) % (Math.PI * 2);
+      if (d > Math.PI) d -= Math.PI * 2;
+      if (d < -Math.PI) d += Math.PI * 2;
+      return d;
+    };
+
+    // Static page background: the two radial gradients from the DOM prototype's body
+    const bgTex = gradTex("pagebg", 512, 288, (ctx, tw, th) => {
+      ctx.fillStyle = "#070913"; ctx.fillRect(0, 0, tw, th);
+      const r1 = ctx.createRadialGradient(tw * 0.15, th * 0.12, 10, tw * 0.15, th * 0.12, tw * 0.42);
+      r1.addColorStop(0, "rgba(139,92,246,0.16)"); r1.addColorStop(1, "rgba(139,92,246,0)");
+      ctx.fillStyle = r1; ctx.fillRect(0, 0, tw, th);
+      const r2 = ctx.createRadialGradient(tw * 0.82, th * 0.2, 10, tw * 0.82, th * 0.2, tw * 0.45);
+      r2.addColorStop(0, "rgba(34,211,238,0.14)"); r2.addColorStop(1, "rgba(34,211,238,0)");
+      ctx.fillStyle = r2; ctx.fillRect(0, 0, tw, th);
+    });
+
+    let last = performance.now();
+    function render(now) {
+      requestAnimationFrame(render);
+      const dt = Math.min(0.05, (now - last) / 1000); last = now;
+      const tSec = now * 0.001;
+
+      // vod cylinders animate while their spring/fade is in motion
+      if (state.section === "movies" && updateVodAnim("movies", dt, vodDrag.active && vodDrag.wall === "movies")) dirty.movies = true;
+      if (state.section === "series" && updateVodAnim("series", dt, vodDrag.active && vodDrag.wall === "series")) dirty.series = true;
+      if (livePanelAnim.active) {
+        dirty.live = true;
+        if (performance.now() - livePanelAnim.t0 > 360) livePanelAnim.active = false;
+      }
+
+      for (const k of WALL_ORDER) if (dirty[k]) rasterizeWall(k);
+
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.round(glCanvas.clientWidth * dpr)), h = Math.max(1, Math.round(glCanvas.clientHeight * dpr));
+      if (glCanvas.width !== w || glCanvas.height !== h) { glCanvas.width = w; glCanvas.height = h; }
+
+      if (wallTransit.active) {
+        const t = (performance.now() - wallTransit.t0) / 1000;
+        const ez = q => q < 0.5 ? 4 * q * q * q : 1 - Math.pow(-2 * q + 2, 3) / 2;
+        const fill = fillDistance();
+        const r0 = wallTransit.outDur + wallTransit.holdDur + 0.55;
+        const ry0 = Math.min(wallTransit.outDur + wallTransit.holdDur * 0.35, r0 * 0.55);
+        const ry1 = Math.min(r0 * 0.92, ry0 + 0.85);
+        if (t < wallTransit.outDur) camera.dist = wallTransit.fromDist + (wallTransit.wide - wallTransit.fromDist) * ez(t / wallTransit.outDur);
+        else if (t < wallTransit.outDur + wallTransit.holdDur) camera.dist = wallTransit.wide;
+        else if (t < r0) camera.dist = wallTransit.wide + (fill - wallTransit.wide) * ez((t - wallTransit.outDur - wallTransit.holdDur) / 0.55);
+        else camera.dist = fill;
+        camera.yaw = t < ry0 ? wallTransit.fromYaw
+          : t > ry1 ? wallTransit.toYaw
+          : wallTransit.fromYaw + (wallTransit.toYaw - wallTransit.fromYaw) * ez((t - ry0) / (ry1 - ry0));
+        camera.targetDist = fill; camera.targetYaw = wallTransit.toYaw;
+        if (t >= r0) { wallTransit.active = false; camera.mode = "fill"; }
+      } else {
+        if (!camDrag.active) camera.yaw += shortestDiff(camera.targetYaw, camera.yaw) * (1 - Math.exp(-6 * dt));
+        if (camera.mode === "fill") camera.targetDist = fillDistance();
+        camera.dist += (camera.targetDist - camera.dist) * (1 - Math.exp(-7 * dt));
+      }
+
+      gl.viewport(0, 0, w, h);
+      gl.clearColor(0.027, 0.035, 0.075, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const vp = mul(persp(camera.fov(), w / h, 0.1, 40), rotY(-camera.yaw));
+
+      // background
+      gl.useProgram(quadProg);
+      drawTexQuad(IDENT4, bgTex, -1, 1, 2, -2, 1);
+      drawRoomOpaque(vp);
+      drawRoomBack(vp, tSec);
+
+      gl.useProgram(quadProg);
+      const aPos = gl.getAttribLocation(quadProg, "aPos"), aUv = gl.getAttribLocation(quadProg, "aUv");
+      gl.bindBuffer(gl.ARRAY_BUFFER, wallQuad); gl.enableVertexAttribArray(aPos); gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, fboUv); gl.enableVertexAttribArray(aUv); gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+
+      gl.uniform1f(gl.getUniformLocation(quadProg, "uAlpha"), 1);
+      for (const [key, angle] of Object.entries(WALL_ANGLES)) {
+        if (camera.dist < 5.2 && Math.abs(shortestDiff(angle, camera.yaw)) > 45 * D2R) continue;
+        const mvp = mul(vp, mul(rotY(angle), trans(0, 0, -camera.wallDist())));
+        gl.uniformMatrix4fv(gl.getUniformLocation(quadProg, "uMVP"), false, mvp);
+        gl.bindTexture(gl.TEXTURE_2D, wallFbo[key].tex);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+
+      // card -> detail morph: the browser layout fades while the picked card expands into the info stage
+      if (detailMorph.active) {
+        const mQ = Math.min(1, (performance.now() - detailMorph.t0) / detailMorph.dur);
+        const mE = easeInOutCubic(mQ);
+        // land on the detail's own player pane: stretching the card across the whole
+        // stage turned its pixels into an amorphous blob that read as a distortion
+        if (detailMorph.toPanePending) {
+          const wk = state.section === "detail" ? state.prevSectionBeforeDetail : state.section;
+          const pb = findBox(trees[wk] || {}, "det-player");
+          if (pb && pb.w) {
+            detailMorph.toClip = boxToClipRect(pb);
+            detailMorph.toCorners = clipCorners(detailMorph.toClip);
+            detailMorph.toPanePending = false;
+          }
+        }
+        // old browser wall holds briefly, then eases out while the flying card masks the swap
+        const fadeQ = Math.max(0, Math.min(1, (mQ - 0.2) / 0.5));
+        drawOverlayQuad({ x0: -1, y0: -1, x1: 1, y1: 1 }, detailMorph.tex, null, 1 - fadeQ * fadeQ * (3 - 2 * fadeQ));
+        const lerpPts = (a, b, t) => a.map((pt, i) => [pt[0] + (b[i][0] - pt[0]) * t, pt[1] + (b[i][1] - pt[1]) * t]);
+        drawOverlayQuad(lerpPts(detailMorph.fromCorners, detailMorph.toCorners, mE), detailMorph.tex,
+          lerpPts(detailMorph.fromUv, detailMorph.toUv, mE), 1 - Math.max(0, (mQ - 0.85) / 0.15));
+        if (mQ >= 1) detailMorph.active = false;
+      }
+
+      if (camera.dist > 5.2 && !player.active) drawRoomFront(vp, tSec);
+
+      // fullscreen player overlay: zooms from the source pane to the full TV screen
+      if (player.active) {
+        const nowMs = performance.now();
+        controlsAnim.y += (controlsAnim.target - controlsAnim.y) * (1 - Math.exp(-11 * dt));
+        const cAsp = glCanvas.clientWidth / Math.max(1, glCanvas.clientHeight);
+        if (playerDirty || Math.abs(controlsAnim.y - controlsAnim.target) > 0.5 || Math.abs(cAsp - playerUIAspect) > 0.02) renderPlayerUI();
+        const chromeHidden = player.phase === "full" && !player.controls;
+        for (const el of [document.getElementById("topBar"), document.querySelector(".help-strip"), document.getElementById("leftEdgeCue")])
+          if (el) el.classList.toggle("chrome-hidden", chromeHidden);
+        if (player.controls && nowMs - player.controlsShowT0 > 3200) hideControls();
+        const FULLR = { x0: -1, y0: -1, x1: 1, y1: 1 };
+        if (player.phase === "zoom") {
+          const q = Math.min(1, (nowMs - player.t0) / 500);
+          drawPlayerQuad(lerpRect(player.src, FULLR, easeInOutCubic(q)));
+          if (q >= 1) { player.phase = "full"; showControls(); }
+        } else if (player.phase === "closing") {
+          const q = Math.min(1, (nowMs - player.closeT0) / 460);
+          drawPlayerQuad(lerpRect(FULLR, player.src, easeInOutCubic(q)));
+          if (q >= 1) finishPlayer();
+        } else drawPlayerQuad(FULLR);
+      }
+
+      // glow behind the focused element (stands in for the DOM neon focus ring)
+      if (!detailMorph.active && !["vod", "top", "sidebar", "search", "modal"].includes(state.zone) && !state.detailFullscreen && !player.active) {
+        const wallKey = state.section === "detail" ? state.prevSectionBeforeDetail : state.section;
+        const focusedBox = (hits[wallKey] || []).find(b => b.id === focusedIdFor(state.section));
+        if (focusedBox) {
+          const wallModel = mul(rotY(WALL_ANGLES[wallKey]), trans(0, 0, -camera.wallDist() + 0.015));
+          const pad = 40;
+          const gx = ((focusedBox.x - pad) / TEX_W - 0.5) * SW;
+          const gy = (0.5 - (focusedBox.y + focusedBox.h + pad) / TEX_H) * SH;
+          const gw = ((focusedBox.w + pad * 2) / TEX_W) * SW;
+          const gh = ((focusedBox.h + pad * 2) / TEX_H) * SH;
+          const glowMvp = mul(vp, mul(wallModel, mul(trans(gx, gy, 0), scale2D(gw, gh))));
+          const pulse = 0.46 + 0.06 * Math.sin(tSec * 3.2);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+          drawGlowWithMVP(glowMvp, [0.133, 0.827, 0.933], pulse);
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        }
+      }
+      if (!state.detailFullscreen && !camDrag.active) syncFocusRing();
+    }
+
+    const IDENT4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+    /* ---------- Wall switching (3D transition) ---------- */
+    function selectWall(key) {
+      detailMorph.active = false;
+      if (player.active) finishPlayer();
+      if (state.section === "detail" && key === state.prevSectionBeforeDetail) {
+        state.section = key;
+        if (isVodWall(key)) state.zone = "vod";
+        else state.zone = key === "home" ? "homeResume" : (state.activeCategoryId ? "channelList" : "categories");
+      } else {
+        state.section = key;
+        if (key === "home") state.zone = "homeResume";
+        else if (key === "live") { state.zone = state.activeCategoryId ? "channelList" : "categories"; }
+        else if (isVodWall(key)) { state.zone = "vod"; resetVodOrbit(key); }
+      }
+      camera.targetYaw = WALL_ANGLES[key];
+      if (Math.abs(shortestDiff(WALL_ANGLES[key], camera.yaw)) > 0.03 || camera.dist > fillDistance() + 0.25) startWallTransition(key);
+      else { wallTransit.active = false; camera.mode = "fill"; camera.targetDist = fillDistance(); }
+      const secMap = { live: 0, movies: 1, series: 2 };
+      if (key in secMap) state.sidebarIdx = secMap[key];
+      dirty[key] = true;
+      document.querySelectorAll("#sideNav .nav-icon-btn").forEach(el => {
+        el.classList.toggle("active-section", el.dataset.section === key);
+      });
+      updateDebug();
+    }
+
+    function updateDebug() {
+      $("stateDebug").textContent = `Sección: ${state.section.toUpperCase()} · Foco: ${state.zone}`;
+    }
+
+    /* ---------- Category / channel helpers ---------- */
+    function selectCategory(idx) {
+      const cat = CATEGORIES[idx] || CATEGORIES[0];
+      state.categoryIdx = idx;
+      state.activeCategoryId = cat.id;
+      state.channelIdx = 0;
+      state.zone = "channelList";
+      dirty.live = true;
+      updateDebug();
+      showToast(cat.id === "todos" ? "Mostrando todos los canales" : `Categoría: ${cat.label}`);
+    }
+    function selectCategoryById(catId) {
+      selectCategory(Math.max(0, CATEGORIES.findIndex(c => c.id === catId)));
+    }
+    function returnToCategories() {
+      state.activeCategoryId = null;
+      state.zone = "categories";
+      dirty.live = true;
+    }
+
+    /* ---------- Live TV: changing the channel slides the info panel ---------- */
+    const livePanelAnim = { active: false, t0: 0, prevCh: null };
+    function setPlayingChannel(idx) {
+      const prev = CHANNELS[state.playingChannelIdx] || CHANNELS[0];
+      const next = CHANNELS[idx] || CHANNELS[0];
+      if (!next || prev.id === next.id) return false;
+      livePanelAnim.prevCh = prev;
+      state.playingChannelIdx = idx;
+      recordRecentChannel(next.id);
+      livePanelAnim.active = true;
+      livePanelAnim.t0 = performance.now();
+      dirty.live = true;
+      return true;
+    }
+
+    /* ---------- Picking (ray -> wall -> box / poster) ---------- */
+    function pickWall(clientX, clientY) {
+      const r = glCanvas.getBoundingClientRect();
+      const nx = ((clientX - r.left) / r.width) * 2 - 1, ny = -(((clientY - r.top) / r.height) * 2 - 1);
+      const asp = Math.max(0.5, r.width / Math.max(1, r.height)), th = Math.tan(camera.fov() / 2);
+      const dirCam = [nx * asp * th, ny * th, -1];
+      const c = Math.cos(camera.yaw), s = Math.sin(camera.yaw);
+      const dir = [dirCam[0] * c + dirCam[2] * s, dirCam[1], -dirCam[0] * s + dirCam[2] * c];
+      const dist = camera.wallDist();
+      const wallKey = state.section === "detail" ? state.prevSectionBeforeDetail : state.section;
+      let best = null, current = null;
+      for (const [key, angle] of Object.entries(WALL_ANGLES)) {
+        const ca = Math.cos(-angle), sa = Math.sin(-angle);
+        const rx = dir[0] * ca + dir[2] * sa, ry = dir[1], rz = -dir[0] * sa + dir[2] * ca;
+        if (Math.abs(rz) < 1e-4) continue;
+        const t = -dist / rz;
+        if (t <= 0) continue;
+        const lx = rx * t, ly = ry * t;
+        if (Math.abs(lx) <= SW * 0.5 && Math.abs(ly) <= SH * 0.5) {
+          const tx = (lx / SW + 0.5) * TEX_W, ty = (1 - (ly / SH + 0.5)) * TEX_H;
+          const hitBox = (hits[key] || []).find(b => tx >= b.x && tx <= b.x + b.w && ty >= b.y && ty <= b.y + b.h);
+          const cand = { key, t, hitBox, tx, ty };
+          if (!best || t < best.t) best = cand;
+          // the wall the user is looking at always wins: corner rays graze neighbor planes
+          if (key === wallKey) current = cand;
+        }
+      }
+      return current || best;
+    }
+
+
+    /* ---------- Pointer: left click activates, right button / touch drag moves ---------- */
+    const camDrag = { active: false, moved: false, revealed: false, lastX: 0, pointerId: null };
+    const vodDrag = { active: false, wall: null, pointerId: null, lastX: 0, movedDist: 0, lastTime: 0 };
+    const mouseClick = { active: false, x: 0, y: 0, pointerId: null };
+
+    function handleClick(e) {
+      const hit = pickWall(e.clientX, e.clientY);
+      if (!hit) { camera.mode = "fill"; camera.targetDist = fillDistance(); return; }
+      const wallKey = state.section === "detail" ? state.prevSectionBeforeDetail : state.section;
+      if (hit.key !== wallKey) { selectWall(hit.key); return; }
+      if (state.section === wallKey && isVodWall(wallKey)) {
+        // cylinder posters have no tree hitbox: match them by projected rect (browser layout only)
+        const wr = vodWrapRect();
+        if (hit.tx >= wr.x && hit.tx <= wr.x + wr.w && hit.ty >= wr.y && hit.ty <= wr.y + wr.h) {
+          const poster = vodPosterRects(wallKey).find(rr => hit.tx >= rr.x0 && hit.tx <= rr.x1 && hit.ty >= rr.y0 && hit.ty <= rr.y1);
+          if (poster) {
+            if (poster.idx !== state.vodIdx[wallKey]) { state.vodIdx[wallKey] = poster.idx; dirty[wallKey] = true; }
+            openImmersiveDetail({ ...getVodListFor(wallKey)[poster.idx], isSeries: wallKey === "series" }, wallKey);
+            return;
+          }
+        }
+      }
+      if (hit.hitBox && hit.hitBox.action) hit.hitBox.action();
+      camera.mode = "fill";
+      camera.targetDist = fillDistance();
+    }
+    function snapToNearestWall() {
+      let best = state.section === "detail" ? state.prevSectionBeforeDetail : state.section, bestD = Infinity;
+      for (const [k, a] of Object.entries(WALL_ANGLES)) { const d = Math.abs(shortestDiff(a, camera.yaw)); if (d < bestD) { bestD = d; best = k; } }
+      selectWall(best);
+    }
+    function startDrag(e) {
+      const hit = pickWall(e.clientX, e.clientY);
+      const wallKey = state.section === "detail" ? state.prevSectionBeforeDetail : state.section;
+      if (hit && hit.key === wallKey && isVodWall(wallKey)) {
+        const wr = vodWrapRect();
+        if (hit.tx >= wr.x && hit.tx <= wr.x + wr.w && hit.ty >= wr.y && hit.ty <= wr.y + wr.h) {
+          vodDrag.active = true; vodDrag.wall = wallKey; vodDrag.pointerId = e.pointerId;
+          vodDrag.lastX = e.clientX; vodDrag.movedDist = 0; vodDrag.lastTime = performance.now();
+          vodAnim[wallKey].velCol = 0;
+          try { glCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+          return;
+        }
+      }
+      camDrag.active = true; camDrag.moved = false; camDrag.revealed = false;
+      camDrag.lastX = e.clientX; camDrag.pointerId = e.pointerId;
+      wallTransit.active = false;
+      try { glCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+
+    glCanvas.addEventListener("pointerdown", (e) => {
+      if (player.active) {
+        if (player.phase === "full" && (e.pointerType !== "mouse" || e.button === 0)) {
+          const r = glCanvas.getBoundingClientRect();
+          const px = (e.clientX - r.left) * (TEX_W / r.width), py = (e.clientY - r.top) * (TEX_H / r.height);
+          const chip = playerChips.find(c2 => px >= c2.x && px <= c2.x + c2.w && py >= c2.y && py <= c2.y + c2.h);
+          if (chip) playerChipAction(chip.act);
+          else if (player.controls) hideControls();
+          else showControls();
+        }
+        return;
+      }
+      if (e.pointerType === "mouse" && e.button !== 2) {
+        // left button: click only, never drags
+        if (e.button === 0) { mouseClick.active = true; mouseClick.x = e.clientX; mouseClick.y = e.clientY; mouseClick.pointerId = e.pointerId; }
+        return;
+      }
+      startDrag(e); // right mouse button, or touch/pen (tap activates via the moved flag)
+    });
+
+    glCanvas.addEventListener("pointermove", (e) => {
+      if (vodDrag.active && e.pointerId === vodDrag.pointerId) {
+        const now = performance.now();
+        const dt = Math.max(0.008, (now - vodDrag.lastTime) / 1000);
+        const dx = e.clientX - vodDrag.lastX;
+        vodDrag.movedDist += Math.abs(dx);
+        const deltaCols = -dx / 135;
+        const st = vodAnim[vodDrag.wall];
+        st.col += deltaCols;
+        st.velCol = deltaCols / dt;
+        const list = getVodListFor(vodDrag.wall);
+        const cols = 4;
+        if (list.length) {
+          const rowOffset = Math.floor(state.vodIdx[vodDrag.wall] / cols) * cols;
+          const approxCol = Math.max(0, Math.min(cols - 1, Math.round(st.col)));
+          const approxIdx = Math.min(list.length - 1, rowOffset + approxCol);
+          if (approxIdx !== state.vodIdx[vodDrag.wall]) state.vodIdx[vodDrag.wall] = approxIdx;
+        }
+        vodDrag.lastX = e.clientX;
+        vodDrag.lastTime = now;
+        return;
+      }
+      if (!camDrag.active || e.pointerId !== camDrag.pointerId) return;
+      const dx = e.clientX - camDrag.lastX;
+      if (Math.abs(dx) > 4) camDrag.moved = true;
+      if (camDrag.moved && !camDrag.revealed) {
+        camDrag.revealed = true;
+        camera.mode = "free";
+        if (camera.dist < 7.3) camera.targetDist = 7.6; // reveal the room while dragging
+      }
+      camDrag.lastX = e.clientX;
+      camera.yaw -= dx * 0.0055;
+      camera.targetYaw = camera.yaw;
+    });
+
+    function endVodDrag(e, allowClick) {
+      const wall = vodDrag.wall;
+      vodDrag.active = false;
+      const list = getVodListFor(wall);
+      if (!list.length) return;
+      if (allowClick && vodDrag.movedDist < 10) {
+        // tap: select the touched poster or open its detail (DOM prototype behavior)
+        const rects = vodPosterRects(wall);
+        const hit = pickWall(e.clientX, e.clientY);
+        if (hit && hit.key === wall) {
+          const poster = rects.find(rr => hit.tx >= rr.x0 && hit.tx <= rr.x1 && hit.ty >= rr.y0 && hit.ty <= rr.y1);
+          if (poster && poster.idx !== state.vodIdx[wall]) {
+            state.vodIdx[wall] = poster.idx;
+            dirty[wall] = true;
+            return;
+          }
+        }
+        const item = list[state.vodIdx[wall]];
+        if (item) openImmersiveDetail({ ...item, isSeries: wall === "series" }, wall);
+        return;
+      }
+      const cols = 4;
+      const rowOffset = Math.floor(state.vodIdx[wall] / cols) * cols;
+      const st = vodAnim[wall];
+      const projectedCol = st.col + st.velCol * 0.14;
+      const clampedCol = Math.max(0, Math.min(cols - 1, Math.round(projectedCol)));
+      state.vodIdx[wall] = Math.min(list.length - 1, rowOffset + clampedCol);
+      dirty[wall] = true;
+    }
+
+    glCanvas.addEventListener("pointerup", (e) => {
+      if (vodDrag.active && e.pointerId === vodDrag.pointerId) { endVodDrag(e, e.pointerType !== "mouse"); return; }
+      if (camDrag.active && e.pointerId === camDrag.pointerId) {
+        camDrag.active = false;
+        if (e.pointerType !== "mouse" && !camDrag.moved) handleClick(e); // touch tap activates
+        else snapToNearestWall();                                        // drag ends: snap to the nearest screen
+        return;
+      }
+      if (mouseClick.active && e.pointerId === mouseClick.pointerId) {
+        mouseClick.active = false;
+        if (e.button === 0 && Math.hypot(e.clientX - mouseClick.x, e.clientY - mouseClick.y) < 8) handleClick(e);
+      }
+    });
+    glCanvas.addEventListener("pointercancel", (e) => { vodDrag.active = false; camDrag.active = false; mouseClick.active = false; });
+
+    // the right button owns dragging: no browser context menu anywhere
+    window.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    glCanvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (player.active) return;
+      wallTransit.active = false;
+      camera.mode = "free";
+      camera.targetDist = Math.max(fillDistance(), Math.min(9.0, camera.targetDist + e.deltaY * 0.004));
+    }, { passive: false });
+
+    /* ---------- Sidebar (DOM, auto-hiding) ---------- */
+    let sidebarCloseTimer = null;
+    const sideEls = Array.from(document.querySelectorAll("#sideNav .nav-icon-btn"));
+    function setSidebarOpen(open) {
+      clearTimeout(sidebarCloseTimer);
+      state.sidebarOpen = open;
+      $("sideNav").classList.toggle("open", open);
+      $("leftEdgeCue").classList.toggle("hidden-cue", open);
+      $("topBar").classList.toggle("shifted", open);
+      if (open) {
+        const secMap = { live: 0, movies: 1, series: 2 };
+        if (state.section in secMap) state.sidebarIdx = secMap[state.section];
+      }
+      renderFocusStates();
+    }
+    function scheduleSidebarClose(delay = 260) {
+      clearTimeout(sidebarCloseTimer);
+      sidebarCloseTimer = setTimeout(() => {
+        if (!state.sidebarOpen) return;
+        const nav = $("sideNav");
+        const cue = $("leftEdgeCue");
+        if (nav.matches(":hover") || cue.matches(":hover")) return;
+        setSidebarOpen(false);
+        if (state.zone === "sidebar") {
+          if (state.section === "home") state.zone = "homeResume";
+          else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+          else if (isVodWall(state.section)) state.zone = "vod";
+          renderFocusStates();
+        }
+      }, delay);
+    }
+
+    /* ---------- Focus ring (DOM zones only; wall content uses the WebGL glow) ---------- */
+    function getFocusedTargetElement() {
+      const topEls = [$("btnHome"), $("btnSearch"), $("btnSettings"), $("profileChip")];
+      if (state.zone === "search") return $("kbdGrid").children[state.kbdIdx] || null;
+      if (state.zone === "top") return topEls[state.topIdx] || null;
+      if (state.zone === "sidebar") return sideEls[state.sidebarIdx] || null;
+      return null;
+    }
+    let focusSyncRaf = 0, focusSyncTimeout = 0;
+    function syncFocusRing() {
+      const ring = $("focusRing");
+      if (!ring) return;
+      if (state.detailFullscreen || state.zone === "vod" || ["modal", "detail", "homeResume", "homeChannels", "homeShortcuts", "categories", "channelList", "rightPane"].includes(state.zone)) {
+        ring.style.opacity = "0";
+        return;
+      }
+      const target = getFocusedTargetElement();
+      if (!target) { ring.style.opacity = "0"; return; }
+      const r = target.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) { ring.style.opacity = "0"; return; }
+      const cs = getComputedStyle(target);
+      const pad = 4;
+      ring.style.left = `${Math.round(r.left - pad)}px`;
+      ring.style.top = `${Math.round(r.top - pad)}px`;
+      ring.style.width = `${Math.round(r.width + pad * 2)}px`;
+      ring.style.height = `${Math.round(r.height + pad * 2)}px`;
+      ring.style.borderRadius = cs.borderRadius || "14px";
+      ring.style.opacity = "1";
+    }
+    function scheduleFocusSync() {
+      cancelAnimationFrame(focusSyncRaf);
+      clearTimeout(focusSyncTimeout);
+      focusSyncRaf = requestAnimationFrame(() => {
+        syncFocusRing();
+        requestAnimationFrame(syncFocusRing);
+      });
+      focusSyncTimeout = setTimeout(syncFocusRing, 260);
+    }
+    function renderFocusStates() {
+      document.querySelectorAll(".tv-btn.focused, .profile-chip.focused, .nav-icon-btn.focused, .key-cell.focused").forEach(el => el.classList.remove("focused"));
+      const topEls = [$("btnHome"), $("btnSearch"), $("btnSettings"), $("profileChip")];
+      if (state.zone === "top" && topEls[state.topIdx]) topEls[state.topIdx].classList.add("focused");
+      sideEls.forEach((el, i) => {
+        const map = ["live", "movies", "series"];
+        el.classList.toggle("active-section", map[i] === state.section);
+        if (state.zone === "sidebar" && i === state.sidebarIdx) el.classList.add("focused");
+      });
+      if (state.zone === "search") {
+        const grid = $("kbdGrid");
+        Array.from(grid.children).forEach((cell, idx) => cell.classList.toggle("focused", idx === state.kbdIdx));
+      }
+      updateDebug();
+      scheduleFocusSync();
+    }
+
+    /* ---------- Search modal ---------- */
+    function getCandidates() {
+      const list = getCurrentVodList();
+      const q = state.searchQuery.trim().toLowerCase();
+      const matches = list.filter(item => item.title.toLowerCase().startsWith(q));
+      return {
+        c1: matches[0]?.title || list[0]?.title || "A",
+        c2: matches[1]?.title || list[1]?.title || "E"
+      };
+    }
+    function openSearchModal() {
+      clearTimeout(holdTimer);
+      holdKey = null; holdTriggered = false;
+      state.zone = "search";
+      state.kbdIdx = 0;
+      $("searchModalTitle").textContent = `Búsqueda en ${state.section === "series" ? "Series" : state.section === "movies" ? "Películas" : "TV en vivo"}`;
+      $("searchModal").classList.add("active");
+      renderKeyboard();
+      renderFocusStates();
+    }
+    function closeSearchModal() {
+      $("searchModal").classList.remove("active");
+      if (state.section === "home") state.zone = "homeResume";
+      else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+      else state.zone = "vod";
+      renderFocusStates();
+    }
+    function renderKeyboard() {
+      const { c1, c2 } = getCandidates();
+      $("hintUp").textContent = c1;
+      $("hintRight").textContent = c2;
+      $("searchQueryDisplay").textContent = state.searchQuery || "(escribe o dicta...)";
+      const list = getCurrentVodList();
+      $("searchMatchCount").textContent = `${list.length} resultados`;
+      const grid = $("kbdGrid");
+      if (grid.children.length !== KEYS.length) {
+        grid.innerHTML = "";
+        KEYS.forEach((k, idx) => {
+          const cell = document.createElement("div");
+          cell.className = "key-cell" + (k === "LIMPIAR" ? " wide" : "");
+          cell.textContent = k;
+          cell.addEventListener("click", () => { state.kbdIdx = idx; applyKeyShort(k); });
+          grid.appendChild(cell);
+        });
+      }
+      Array.from(grid.children).forEach((cell, idx) => cell.classList.toggle("focused", idx === state.kbdIdx));
+      scheduleFocusSync();
+    }
+    function applyKeyShort(key) {
+      if (key === "⌫") state.searchQuery = state.searchQuery.slice(0, -1);
+      else if (key === "␣") state.searchQuery += " ";
+      else if (key === "LIMPIAR") state.searchQuery = "";
+      else state.searchQuery += key;
+      renderKeyboard();
+      dirty.movies = true; dirty.series = true;
+    }
+    function deleteLastWord() {
+      const trimmed = state.searchQuery.trimEnd();
+      const idx = trimmed.lastIndexOf(" ");
+      state.searchQuery = idx === -1 ? "" : trimmed.slice(0, idx + 1);
+      renderKeyboard();
+      dirty.movies = true; dirty.series = true;
+      showToast("Última palabra borrada");
+    }
+
+    /* ---------- Settings modal ---------- */
+    function openSettingsModal() {
+      state.zone = "modal";
+      $("infoModalContent").innerHTML = `
+        <h2 style="margin:0;">Ajustes · Perfil Carlos</h2>
+        <p style="margin:0; color:var(--text-muted);">Preferencia de vista VOD con WebGL:</p>
+        <div class="action-row" style="display:flex; gap:10px;">
+          <button class="action-btn primary" id="toggleCylBtn">
+            Vista actual: ${state.cylinder3D ? "Cilindro 3D (curvo)" : "Grilla plana"} — Cambiar
+          </button>
+          <button class="action-btn" id="closeInfoBtn">Cerrar</button>
+        </div>
+      `;
+      $("toggleCylBtn").addEventListener("click", () => {
+        state.cylinder3D = !state.cylinder3D;
+        dirty.movies = true; dirty.series = true;
+        showToast(state.cylinder3D ? "Modo Cilindro 3D activado" : "Modo Grilla Plana activado");
+        closeInfoModal();
+      });
+      $("closeInfoBtn").addEventListener("click", () => closeInfoModal());
+      $("infoModal").classList.add("active");
+      renderFocusStates();
+    }
+    function closeInfoModal() {
+      $("infoModal").classList.remove("active");
+      if (state.section === "home") state.zone = "homeResume";
+      else if (isVodWall(state.section)) state.zone = "vod";
+      else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+      renderFocusStates();
+    }
+
+    /* ---------- Numeric channel zapping ---------- */
+    const numZap = { buffer: "", timer: null };
+    function handleNumericChannelKey(digit) {
+      numZap.buffer = (numZap.buffer + digit).slice(-4);
+      clearTimeout(numZap.timer);
+      showToast(`Canal ${numZap.buffer}_`);
+      numZap.timer = setTimeout(() => {
+        const targetNum = numZap.buffer;
+        numZap.buffer = "";
+        const idx = CHANNELS.findIndex(c => c.num === targetNum || String(c.id) === targetNum);
+        if (idx === -1) { showToast(`Canal ${targetNum} no encontrado`); return; }
+        const ch = CHANNELS[idx];
+        setPlayingChannel(idx);
+        if (state.section !== "live") selectWall("live");
+        selectCategoryById("todos");
+        const filtered = getFilteredChannels();
+        const fIdx = filtered.findIndex(c => c.id === ch.id);
+        if (fIdx >= 0) { state.channelIdx = fIdx; state.zone = "channelList"; dirty.live = true; }
+        showToast(`En vivo · ${ch.num} ${ch.logo}`);
+        renderFocusStates();
+      }, 900);
+    }
+
+    /* ---------- Short vs long press (0.82 s), ported from the DOM prototype ---------- */
+    const LONG_PRESS_MS = 820;
+    let holdKey = null, holdTimer = null, holdTriggered = false;
+
+    function triggerShortPress(key) {
+      if (player.active) {
+        if (key === "Escape" || key === "Backspace") closePlayer();
+        else if (key === "Enter") { player.playing = !player.playing; playerDirty = true; showToast(player.playing ? "Reproduciendo" : "Pausado"); }
+        else if (key === "ArrowLeft") { player.progress = Math.max(0, player.progress - 10); playerDirty = true; }
+        else if (key === "ArrowRight") { player.progress = Math.min(100, player.progress + 10); playerDirty = true; }
+        return;
+      }
+      if (state.zone === "modal") {
+        if (key === "Enter") $("toggleCylBtn")?.click();
+        else if (key === "Escape" || key === "Backspace") closeInfoModal();
+        return;
+      }
+      if (state.zone === "search") {
+        if (key === "Escape") { closeSearchModal(); return; }
+        if (key === "Backspace") { applyKeyShort("⌫"); return; }
+        const cols = 9;
+        if (key === "ArrowRight") state.kbdIdx = (state.kbdIdx + 1) % KEYS.length;
+        else if (key === "ArrowLeft") state.kbdIdx = (state.kbdIdx - 1 + KEYS.length) % KEYS.length;
+        else if (key === "ArrowDown") state.kbdIdx = Math.min(KEYS.length - 1, state.kbdIdx + cols);
+        else if (key === "ArrowUp") state.kbdIdx = Math.max(0, state.kbdIdx - cols);
+        else if (key === "Enter") applyKeyShort(KEYS[state.kbdIdx]);
+        renderKeyboard();
+        return;
+      }
+
+      if (key === "Escape" || key === "Backspace") {
+        if (state.detailFullscreen) { setDetailFullscreen(false); return; }
+        if (state.section === "detail") { selectWall(state.prevSectionBeforeDetail); return; }
+        if (state.sidebarOpen) {
+          setSidebarOpen(false);
+          if (state.zone === "sidebar") {
+            if (state.section === "home") state.zone = "homeResume";
+            else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+            else if (isVodWall(state.section)) state.zone = "vod";
+          }
+          renderFocusStates();
+          return;
+        }
+        if (state.section === "live" && state.activeCategoryId) { returnToCategories(); state.zone = "categories"; return; }
+        if (state.section !== "home") { selectWall("home"); return; }
+      }
+
+      if (state.section === "detail") {
+        const relCount = state.detailItem ? Math.min(4, getRelatedOf(state.detailItem).length) : 0;
+        if (key === "ArrowRight") {
+          if (state.zone === "detailPlay") state.zone = "detailFs";
+          else if (state.zone === "detailFs") state.zone = "detailPlayer";
+          else if (state.zone === "detailLang") state.zone = "detailSub";
+          else if (state.zone === "detailSub") state.zone = "detailRes";
+          else if (state.zone === "detailRes") state.zone = "detailLang";
+          else if (state.zone === "detailRelated") { if (relCount > 0) state.relatedIdx = (state.relatedIdx + 1) % relCount; }
+        } else if (key === "ArrowLeft") {
+          if (state.zone === "detailPlayer") state.zone = "detailFs";
+          else if (state.zone === "detailFs") state.zone = "detailPlay";
+          else if (state.zone === "detailRes") state.zone = "detailSub";
+          else if (state.zone === "detailSub") state.zone = "detailLang";
+          else if (state.zone === "detailLang") state.zone = "detailRes";
+          else if (state.zone === "detailRelated") { if (relCount > 0) state.relatedIdx = (state.relatedIdx - 1 + relCount) % relCount; }
+        } else if (key === "ArrowDown") {
+          if (state.zone === "detailBack") state.zone = "detailPlay";
+          else if (state.zone === "detailPlay" || state.zone === "detailFs") state.zone = "detailLang";
+          else if (["detailLang", "detailSub", "detailRes", "detailPlayer"].includes(state.zone)) {
+            if (relCount > 0) state.zone = "detailRelated";
+          }
+        } else if (key === "ArrowUp") {
+          if (state.zone === "detailRelated") state.zone = "detailLang";
+          else if (["detailLang", "detailSub", "detailRes"].includes(state.zone)) state.zone = "detailPlay";
+          else if (["detailPlay", "detailFs", "detailPlayer"].includes(state.zone)) state.zone = "detailBack";
+        } else if (key === "Enter") {
+          if (state.zone === "detailBack") { selectWall(state.prevSectionBeforeDetail); return; }
+          if (state.zone === "detailPlay") { toggleDetailPlaying(); }
+          else if (state.zone === "detailFs" || state.zone === "detailPlayer") { setDetailFullscreen(!state.detailFullscreen); return; }
+          else if (state.zone === "detailLang") cycleSelector("lang");
+          else if (state.zone === "detailSub") cycleSelector("sub");
+          else if (state.zone === "detailRes") cycleSelector("res");
+          else if (state.zone === "detailRelated") {
+            const rel = getRelatedOf(state.detailItem);
+            if (rel[state.relatedIdx]) openImmersiveDetail({ ...rel[state.relatedIdx], isSeries: Boolean(state.detailItem?.isSeries) }, state.prevSectionBeforeDetail);
+            return;
+          }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "top") {
+        if (key === "ArrowRight") state.topIdx = Math.min(3, state.topIdx + 1);
+        else if (key === "ArrowLeft") {
+          if (state.topIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.topIdx -= 1;
+        } else if (key === "ArrowDown") {
+          if (state.section === "home") state.zone = "homeResume";
+          else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+          else state.zone = "vod";
+        } else if (key === "Enter") {
+          if (state.topIdx === 0) selectWall("home");
+          else if (state.topIdx === 1) { openSearchModal(); return; }
+          else if (state.topIdx === 2) { openSettingsModal(); return; }
+          else if (state.topIdx === 3) showToast("Perfil activo: Carlos");
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "sidebar") {
+        if (key === "ArrowDown") state.sidebarIdx = Math.min(2, state.sidebarIdx + 1);
+        else if (key === "ArrowUp") state.sidebarIdx = Math.max(0, state.sidebarIdx - 1);
+        else if (key === "ArrowLeft") {
+          setSidebarOpen(false);
+          if (state.section === "home") state.zone = "homeResume";
+          else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+          else state.zone = "vod";
+          renderFocusStates();
+          return;
+        }
+        else if (key === "ArrowRight" || key === "Enter") { selectWall(["live", "movies", "series"][state.sidebarIdx]); }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "homeResume") {
+        if (key === "ArrowRight") { const n = Math.max(1, getHomeResumeItems().length); state.homeResumeIdx = (state.homeResumeIdx + 1) % n; }
+        else if (key === "ArrowLeft") {
+          if (state.homeResumeIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.homeResumeIdx -= 1;
+        } else if (key === "ArrowDown") { state.zone = "homeChannels"; state.homeChannelIdx = 0; }
+        else if (key === "ArrowUp") state.zone = "top";
+        else if (key === "Enter") { openImmersiveDetail(getHomeResumeItems()[state.homeResumeIdx], "home"); return; }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "homeChannels") {
+        if (key === "ArrowRight") { const n = Math.max(1, Math.min(3, state.recentChannelIds.length)); state.homeChannelIdx = (state.homeChannelIdx + 1) % n; }
+        else if (key === "ArrowLeft") {
+          if (state.homeChannelIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.homeChannelIdx -= 1;
+        } else if (key === "ArrowDown") { state.zone = "homeShortcuts"; state.homeShortcutIdx = 0; }
+        else if (key === "ArrowUp") state.zone = "homeResume";
+        else if (key === "Enter") {
+          const idx = CHANNELS.findIndex(c => c.id === state.recentChannelIds[state.homeChannelIdx]);
+          if (idx >= 0) {
+            setPlayingChannel(idx);
+            selectWall("live");
+            selectCategoryById("todos");
+            return;
+          }
+          showToast("Sin canales recientes todav\u00eda");
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "homeShortcuts") {
+        if (key === "ArrowRight") state.homeShortcutIdx = (state.homeShortcutIdx + 1) % HOME_SHORTCUTS.length;
+        else if (key === "ArrowLeft") {
+          if (state.homeShortcutIdx === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.homeShortcutIdx -= 1;
+        } else if (key === "ArrowUp") state.zone = "homeChannels";
+        else if (key === "Enter") {
+          const sc = HOME_SHORTCUTS[state.homeShortcutIdx];
+          if (sc.section === "live") { selectWall("live"); selectCategoryById(sc.catId); }
+          else selectWall(sc.section);
+          return;
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "categories") {
+        if (key === "ArrowDown") state.categoryIdx = Math.min(CATEGORIES.length - 1, state.categoryIdx + 1);
+        else if (key === "ArrowUp") { if (state.categoryIdx === 0) state.zone = "top"; else state.categoryIdx -= 1; }
+        else if (key === "ArrowLeft") { setSidebarOpen(true); state.zone = "sidebar"; }
+        else if (key === "Enter" || key === "ArrowRight") { selectCategory(state.categoryIdx); return; }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "channelList") {
+        const filtered = getFilteredChannels();
+        if (key === "ArrowDown") state.channelIdx = Math.min(Math.max(0, filtered.length - 1), state.channelIdx + 1);
+        else if (key === "ArrowUp") { if (state.channelIdx === 0) state.zone = "top"; else state.channelIdx -= 1; }
+        else if (key === "ArrowRight") { state.zone = "rightPane"; state.rightActionIdx = 0; }
+        else if (key === "ArrowLeft") { returnToCategories(); state.zone = "categories"; renderFocusStates(); return; }
+        else if (key === "Enter") {
+          const picked = filtered[state.channelIdx];
+          if (picked) {
+            setPlayingChannel(CHANNELS.findIndex(c => c.id === picked.id));
+            showToast(`Reproduciendo Canal ${picked.num}`);
+          }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "rightPane") {
+        if (key === "ArrowLeft") state.zone = "channelList";
+        else if (key === "ArrowRight") state.rightActionIdx = (state.rightActionIdx + 1) % 2;
+        else if (key === "ArrowUp") state.zone = "top";
+        else if (key === "Enter") {
+          const ch = CHANNELS[state.playingChannelIdx];
+          if (state.rightActionIdx === 0) openPlayer({ live: true, ch, boxRect: findBox(trees.live, "live-preview") });
+          else { ch.fav = !ch.fav; dirty.live = true; dirty.home = true; showToast(ch.fav ? `★ ${ch.logo} añadido a favoritos` : "Quitado de favoritos"); }
+        }
+        renderFocusStates();
+        return;
+      }
+
+      if (state.zone === "vod") {
+        const list = getVodListFor(state.section);
+        const cols = 4;
+        const vi = state.vodIdx[state.section];
+        if (key === "ArrowRight") { if (list.length) state.vodIdx[state.section] = (vi + 1) % list.length; }
+        else if (key === "ArrowLeft") {
+          if (vi % cols === 0) { setSidebarOpen(true); state.zone = "sidebar"; }
+          else state.vodIdx[state.section] = Math.max(0, vi - 1);
+        } else if (key === "ArrowDown") { if (list.length) state.vodIdx[state.section] = Math.min(list.length - 1, vi + cols); }
+        else if (key === "ArrowUp") {
+          if (vi < cols) state.zone = "top";
+          else state.vodIdx[state.section] = Math.max(0, vi - cols);
+        } else if (key === "Enter") {
+          const item = list[vi];
+          if (item) { openImmersiveDetail({ ...item, isSeries: state.section === "series" }, state.section); return; }
+        }
+        if (isVodWall(state.section)) dirty[state.section] = true;
+        renderFocusStates();
+      }
+    }
+
+    function triggerLongPress(key) {
+      holdTriggered = true;
+      if (state.zone === "channelList" && key === "Enter") {
+        const filtered = getFilteredChannels();
+        const picked = filtered[state.channelIdx];
+        if (picked) {
+          picked.fav = !picked.fav;
+          dirty.live = true; dirty.home = true;
+          showToast(picked.fav ? `Long Enter · ★ ${picked.logo} agregado a favoritos` : `Long Enter · ${picked.logo} quitado de favoritos`);
+        }
+        return;
+      }
+      if (state.zone === "search") {
+        const { c1, c2 } = getCandidates();
+        if (key === "ArrowUp") { state.searchQuery = c1; renderKeyboard(); dirty.movies = true; dirty.series = true; showToast(`Long ↑ · Candidato: ${c1}`); }
+        else if (key === "ArrowRight") { state.searchQuery = c2; renderKeyboard(); dirty.movies = true; dirty.series = true; showToast(`Long → · Candidato: ${c2}`); }
+        else if (key === "ArrowLeft" || key === "Backspace") deleteLastWord();
+        else if (key === "ArrowDown" || key === "Enter") { state.searchQuery += " "; renderKeyboard(); dirty.movies = true; dirty.series = true; showToast("Long ↓/Enter · Espacio insertado"); }
+      }
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (state.zone === "search") {
+        if (e.key === "Escape") { e.preventDefault(); closeSearchModal(); return; }
+        if (e.key === "Backspace") { e.preventDefault(); applyKeyShort("⌫"); return; }
+        if (e.key === " ") { e.preventDefault(); applyKeyShort("␣"); return; }
+        const letter = e.key.toUpperCase();
+        if (/^[A-ZÑ]$/.test(letter)) {
+          e.preventDefault();
+          const idx = KEYS.indexOf(letter);
+          if (idx !== -1) state.kbdIdx = idx;
+          applyKeyShort(letter);
+          return;
+        }
+      }
+      if (state.zone !== "search" && /^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handleNumericChannelKey(e.key);
+        return;
+      }
+      const valid = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "Backspace", " "];
+      if (!valid.includes(e.key)) return;
+      e.preventDefault();
+      const mapped = e.key === " " ? "Enter" : e.key; // spacebar = OK; never reaches a focused DOM button
+      if (e.repeat) return;
+      holdKey = mapped;
+      holdTriggered = false;
+      clearTimeout(holdTimer);
+      holdTimer = setTimeout(() => { if (holdKey === mapped) triggerLongPress(mapped); }, LONG_PRESS_MS);
+    });
+
+    window.addEventListener("keyup", (e) => {
+      const mapped = e.key === " " ? "Enter" : e.key;
+      if (mapped !== holdKey) return;
+      clearTimeout(holdTimer);
+      const wasLong = holdTriggered;
+      holdKey = null;
+      holdTriggered = false;
+      if (!wasLong) triggerShortPress(mapped);
+    });
+
+    /* ---------- DOM wiring ---------- */
+    const leftEdgeCue = $("leftEdgeCue");
+    const sideNav = $("sideNav");
+    leftEdgeCue.addEventListener("pointerenter", () => { setSidebarOpen(true); state.zone = "sidebar"; renderFocusStates(); });
+    leftEdgeCue.addEventListener("pointerdown", (e) => { e.stopPropagation(); setSidebarOpen(true); state.zone = "sidebar"; renderFocusStates(); });
+    leftEdgeCue.addEventListener("pointerleave", () => scheduleSidebarClose(260));
+    sideNav.addEventListener("pointerenter", () => clearTimeout(sidebarCloseTimer));
+    sideNav.addEventListener("pointerleave", () => scheduleSidebarClose(280));
+
+    window.addEventListener("pointermove", (e) => {
+      if (state.detailFullscreen || state.section === "detail") return;
+      if (e.pointerType === "mouse" && e.clientX <= 12 && !state.sidebarOpen) {
+        setSidebarOpen(true);
+        state.zone = "sidebar";
+        renderFocusStates();
+      }
+    });
+
+    sideNav.querySelectorAll(".nav-icon-btn").forEach((btn, idx) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.sidebarIdx = idx;
+        selectWall(btn.dataset.section);
+        setSidebarOpen(false);
+        renderFocusStates();
+      });
+    });
+
+    window.addEventListener("pointerdown", (e) => {
+      if (!state.sidebarOpen) return;
+      if (sideNav.contains(e.target) || leftEdgeCue.contains(e.target)) return;
+      setSidebarOpen(false);
+      if (state.zone === "sidebar") {
+        if (state.section === "home") state.zone = "homeResume";
+        else if (state.section === "live") state.zone = state.activeCategoryId ? "channelList" : "categories";
+        else if (isVodWall(state.section)) state.zone = "vod";
+        renderFocusStates();
+      }
+    });
+
+    $("btnHome").addEventListener("click", () => { selectWall("home"); renderFocusStates(); });
+    $("btnSearch").addEventListener("click", () => openSearchModal());
+    $("btnSettings").addEventListener("click", () => openSettingsModal());
+    $("profileChip").addEventListener("click", () => {
+      state.zone = "top"; state.topIdx = 3;
+      renderFocusStates();
+      showToast("Perfil activo: Carlos");
+    });
+    $("btnVoiceSim").addEventListener("click", () => {
+      const list = getCurrentVodList();
+      state.searchQuery = (list[0]?.title || "Interstellar").split(" ")[0];
+      renderKeyboard();
+      dirty.movies = true; dirty.series = true;
+      showToast(`Voz reconocida: "${state.searchQuery}"`);
+    });
+    window.addEventListener("resize", scheduleFocusSync);
+
+    /* ---------- Boot ---------- */
+    document.querySelectorAll("#sideNav .nav-icon-btn").forEach(el => {
+      el.classList.toggle("active-section", el.dataset.section === state.section);
+    });
+    renderFocusStates();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
