@@ -805,3 +805,24 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Remaining options: port the pre-mint `pathEvaluator` call (big param list,
   `X-Netflix.Request.Routing` auinqtv) and retry RSA; or obtain a `.wvd` (or
   reuse the app's native Widevine CDM to mint the MSL Widevine challenge).
+
+## Round 28 — pathEvaluator ported; RSA handshake still 400
+
+* Added `MslTvBootstrap.AuiStartupUrl(launchUid)` and
+  `PathEvaluatorAsync(http, esn, launchUid)` — the pre-mint pathEvaluator GET
+  (`https://api-global.netflix.com/aui/pathEvaluator/tv/latest?…`) with the TV
+  param list from tv_otp.py (ab_ui_ver darwin, application_name htmltvui,
+  application_v UI-release-20260408_44798-gibbon-r100-aui-nrdjs=v3.12.55,
+  dh/dw, locale/device fields, esn, suppScripts, swVersion, inAppSwVersion,
+  path ["aui",["appconfig","partnerData","requestContext","userContext"]],
+  path truths [ … 15 flags … ], json true, method get, seed 0.7002274648406179)
+  + headers (User-Agent, Accept *, x-netflix.context.sdk-version 2025.2.3.0,
+  request id, Client.Context appLoading, expiry timeout 20000, Client.Request.Name
+  ui/falcorUnclassified, X-Netflix.Request.Routing {"control_tag":"auinqtv",
+  "path":"/nq/aui/endpoint/%5E1.0.0-tv/pathEvaluator"}, netjs 3.0.5, Referer=aui).
+* Full sequence in one cookie session: config 200 (nfvdid) → aui 200 (6.2MB) →
+  health 200 → **pathEvaluator 200, 8200 bytes** → cookies still just nfvdid →
+  RSA handshake **HTTP 400** again.
+* All tv_otp pre-handshake steps are now replicated; difference left is the
+  real Widevine system id in the ESN (random sid used) / the Widevine key
+  exchange path itself (tv_otp always uses Widevine cdmkeyresponse, not RSA).
