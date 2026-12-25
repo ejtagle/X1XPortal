@@ -1,0 +1,205 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using X1XPortalClient.Abstractions;
+
+namespace X1XPortalClient.PrimeVideo;
+
+/// <summary>
+/// Amazon Prime Video (Android TV "livingroom") provider — first slice:
+/// the QR / device-code sign-in, reverse-engineered from the app and verified
+/// live against Amazon's API.
+///
+/// Flow (same as the TV app's "Dos formas de iniciar sesión" screen):
+///   1. POST https://api.amazon.com/auth/create/codepair  {"code_data": device}
+///      → {public_code, private_code, polling_interval_in_seconds, expires_in}
+///      The QR is https://app.primevideo.com/mytv?r=web&amp;code=&lt;public_code&gt;
+///      (and the on-screen code is public_code).
+///   2. Poll POST https://api.amazon.com/auth/register
+///      {"auth_data":{"code_pair":<the whole codepair response>},
+///       "registration_data":device,
+///       "requested_token_type":["bearer"],
+///       "requested_extensions":["device_info","customer_info"]}
+///      → HTTP 401 {"response":{"error":{"code":"Unauthorized"}}} while pending,
+///      → 200 {"response":{"success":{"tokens":{"bearer":{access_token, refresh_token,…}}}}}
+///      after the user enters the code / scans the QR.
+///   3. The bearer token is the Prime Video device token used for the catalog
+///      APIs (GetVodPlaybackResources etc.) — next slices.
+///
+/// Catalog / playback methods are placeholders for now.
+/// </summary>
+public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedContentProvider,
+    IRegionalProvider, IProxyConfigurableProvider, IAuthConfigurableProvider, IQrLoginProvider
+{
+    public string Id => "primevideo";
+    public string DisplayName => "Prime Video";
+
+    public IReadOnlyList<ProviderRegion> Regions { get; } = new[]
+    {
+        "US", "GB", "DE", "FR", "ES", "IT", "JP", "AU", "CA", "MX", "BR", "AR", "CO", "CL", "PE",
+    }.Select(c => new ProviderRegion(c, CountryNames.Name(c))).ToList();
+
+    private const string CodePairUrl = "https://api.amazon.com/auth/create/codepair";
+    private const string RegisterUrl = "https://api.amazon.com/auth/register";
+
+    private ProxyConfig? _proxy;
+    private string? _tokenJson;
+    private string _bearer = "";
+
+    public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
+
+    private HttpClient MakeHttp()
+    {
+        var h = ProxySupport.CreateClient(_proxy, c =>
+            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
+        // The Unshackle AMZN device profile (Android TV "AIV" app on Android 9).
+        h.DefaultRequestHeaders.UserAgent.ParseAdd("Dalvik/2.1.0 (Linux; U; Android 9; WV_ELPTK514KT22_541264 Build/PPR1.180610.011)");
+        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US");
+        h.Timeout = TimeSpan.FromSeconds(40);
+        return h;
+    }
+
+    /// <summary>The "registration_data" device block the Android TV app sends
+    /// with the code-pair request (fields from the Unshackle AMZN reference).</summary>
+    private static Dictionary<string, object?> Device => new()
+    {
+        ["manufacturer"] = "WV",
+        ["device_chipset"] = "MediaTek",
+        ["domain"] = "Device",
+        ["app_name"] = "AIV",
+        ["os_name"] = "Android",
+        ["app_version"] = "3.19.5",
+        ["device_model"] = "WV_ELPTK514KT22_541264",
+        ["os_version"] = "9",
+        ["device_serial"] = "95047855cf573479341d134104cfa312",
+        ["device_type"] = "A2SNKIF736WF4T",
+        ["device_name"] = "Zos Android TV",
+        ["software_version"] = "248",
+        ["firmware"] = "Android 9",
+        ["firmware_version"] = "9.0 | Android | TV | armeabi-v7a | CE CDM 14.0.0",
+        ["user_agent"] = "Dalvik/2.1.0 (Linux; U; Android 9; WV_ELPTK514KT22_541264 Build/PPR1.180610.011)",
+    };
+
+    // ── IAuthConfigurableProvider ──
+
+    public ProviderAuthKind AuthKinds => ProviderAuthKind.Token;
+    public string? AuthHint => "Prime Video — sign in with the QR code (app.primevideo.com/mytv, or enter the code at PrimeVideo.com/mytv).";
+
+    public Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
+    {
+        _tokenJson = string.IsNullOrWhiteSpace(credentials.Token) ? null : credentials.Token;
+        _bearer = "";
+        if (_tokenJson is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(_tokenJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (doc.RootElement.TryGetProperty("access_token", out var at) && at.ValueKind == JsonValueKind.String)
+                        _bearer = at.GetString() ?? "";
+                    else if (doc.RootElement.TryGetProperty("bearer", out var b) && b.ValueKind == JsonValueKind.String)
+                        _bearer = b.GetString() ?? "";
+                }
+            }
+            catch { _bearer = ""; }
+        }
+        return Task.FromResult(true);
+    }
+
+    // ── IQrLoginProvider ──
+
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var http = MakeHttp();
+            var body = JsonSerializer.Serialize(new Dictionary<string, object?> { ["code_data"] = Device });
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var resp = await http.PostAsync(CodePairUrl, content, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            var publicCode = Str(root, "public_code");
+            if (string.IsNullOrEmpty(publicCode)) return null;
+            var expires = root.TryGetProperty("expires_in", out var ev) && ev.TryGetInt32(out var secs) ? secs : 600;
+            return new QrLoginStart(
+                LoginId: raw,   // the whole codepair object is needed for /auth/register
+                Payload: "https://app.primevideo.com/mytv?r=web&code=" + Uri.EscapeDataString(publicCode),
+                ExpiresAt: DateTimeOffset.UtcNow.AddSeconds(expires),
+                Instructions: "Scan the QR code with your phone (or go to PrimeVideo.com/mytv) and enter the code shown.",
+                DisplayCode: publicCode);
+        }
+        catch { return null; }
+    }
+
+    public async Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct)
+    {
+        try
+        {
+            using var cpDoc = JsonDocument.Parse(loginId);
+            using var http = MakeHttp();
+            var body = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["auth_data"] = new Dictionary<string, object?> { ["code_pair"] = cpDoc.RootElement.Clone() },
+                ["registration_data"] = Device,
+                ["requested_token_type"] = new[] { "bearer" },
+                ["requested_extensions"] = new[] { "device_info", "customer_info" },
+            });
+            using var content = new StringContent(body, Encoding.UTF8, "application/json");
+            using var resp = await http.PostAsync(RegisterUrl, content, ct).ConfigureAwait(false);
+            var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.Unauthorized) return QrLoginResult.Pending();
+            if (!resp.IsSuccessStatusCode) return QrLoginResult.Failed("HTTP " + (int)resp.StatusCode);
+
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("response", out var response)) return QrLoginResult.Failed("no response in register reply");
+            if (response.TryGetProperty("error", out var err))
+            {
+                var code = err.TryGetProperty("code", out var c) ? c.GetString() : "";
+                if (code == "Unauthorized") return QrLoginResult.Pending();
+                return QrLoginResult.Failed("register error: " + raw[..Math.Min(300, raw.Length)]);
+            }
+            if (!response.TryGetProperty("success", out var success)) return QrLoginResult.Pending();
+            if (!success.TryGetProperty("tokens", out var tokens) || !tokens.TryGetProperty("bearer", out var bearer))
+                return QrLoginResult.Failed("no bearer token in register reply");
+
+            var access = Str(bearer, "access_token");
+            var refresh = Str(bearer, "refresh_token");
+            if (string.IsNullOrEmpty(access)) return QrLoginResult.Failed("empty access token");
+
+            var token = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["access_token"] = access,
+                ["refresh_token"] = refresh,
+                ["device"] = Device,
+            });
+            return QrLoginResult.Confirmed(new ProviderCredentials { Token = token });
+        }
+        catch (Exception ex) { return QrLoginResult.Failed(ex.Message); }
+    }
+
+    private static string? Str(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
+
+    // ── IContentProvider placeholders (catalog/playback next slices) ──
+
+    public Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
+
+    public Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
+
+    public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct) =>
+        Task.FromResult<ProviderContentDetails?>(null);
+
+    public Task<ProviderPlaybackSession?> StartPlaybackAsync(
+        string itemId, ProviderQualityOption quality, ProviderAudioOption? audio,
+        ProviderSubtitleOption? subtitle, CancellationToken ct) =>
+        Task.FromResult<ProviderPlaybackSession?>(null);
+
+    public void Dispose() { }
+}

@@ -268,3 +268,65 @@ payload, then find how the TV polls that login (DSS EventEdge
   `adb root` + `settings put global http_proxy`, or inspect app prefs at
   `/data/data/com.amazon.amazonvideo.livingroom` (rooted) for the code state;
   then statically map the obfuscated classes to the observed endpoints.
+
+## Round 7 — Prime Video QR API solved + provider plugin
+
+### mitmproxy attempt (TLS pinned)
+
+* `adb reverse tcp:8888 tcp:8888` + `adb shell settings put global http_proxy 127.0.0.1:8888`
+  worked at TCP level: the app connected to port 8888 (TIME_WAIT entries in
+  `/proc/net/tcp`). Installed mitmproxy's CA into the Android 15 Conscrypt CA
+  directory using a tmpfs bind mount over `/apex/com.android.conscrypt/cacerts`
+  (adb root; 146 files) — but the app still rejects it:
+  logcat `DEVICE_LAYER:e1 OnError: y6.j: javax.net.ssl.SSLHandshakeException:
+  … Trust anchor for certification path not found` → **certificate pinning /
+  own trust store**. HTTP could not be decrypted.
+* SNI-only logging (mitmproxy `tls_clienthello`, `ignore_connection=True`) gave
+  the hosts for the sign-in screen:
+  `ab8mt4dd97et.api.amazonvideo.com`, `threeplr-ab5w7agdemte.api.amazonvideo.com`,
+  `<hash>.us-east-1.prod.service.minerva.devices.a2z.com`, `play-fe.googleapis.com`.
+* Cleanup: `settings put global http_proxy :0`, `adb reverse --remove tcp:8888`.
+
+### The actual protocol (found in Unshackle AMZN — github n0stal6ic/unshackle-services)
+
+1. `POST https://api.amazon.com/auth/create/codepair` body `{"code_data": device}`
+   → `{"polling_interval_in_seconds":3,"public_code":"DKJMPG",
+       "private_code":"<uuid>","expires_in":600}`
+   → **live-verified**. The QR is
+   `https://app.primevideo.com/mytv?r=web&code=<public_code>` (matches the QR
+   decoded from the TV screenshot exactly).
+2. Poll `POST https://api.amazon.com/auth/register`
+   body `{"auth_data":{"code_pair":<the whole codepair response>},
+          "registration_data":device,
+          "requested_token_type":["bearer"],
+          "requested_extensions":["device_info","customer_info"]}`
+   → **HTTP 401 `{"response":{"error":{"code":"Unauthorized",…}}}` while pending**
+     (live-verified),
+   → on approval: 200 `{"response":{"success":{"tokens":{"bearer":
+         {"access_token":…, "refresh_token":…, "expires_in":…}}}}}`
+3. `device` = Android TV "AIV" profile (fields from unshackle AMZN/config.yaml):
+   `app_name=AIV, app_version=3.19.5, device_type=A2SNKIF736WF4T, device_name="Zos Android TV",
+     os_name=Android, os_version=9, device_model=WV_ELPTK514KT22_541264,
+     manufacturer=WV, device_chipset=MediaTek, domain=Device, software_version=248,
+     firmware=Android 9, firmware_version="9.0 | Android | TV | armeabi-v7a | CE CDM 14.0.0",
+     user_agent="Dalvik/2.1.0 (Linux; U; Android 9; WV_ELPTK514KT22_541264 Build/PPR1.180610.011)"`.
+4. Token refresh (later): `POST https://api.amazon.com/auth/token`
+   `{app_name, app_version, source_token_type:"refresh_token", source_token,
+     requested_token_type:"access_token"}`.
+
+### Implemented
+
+* New plugin project **`X1XPortal.Providers.PrimeVideo`** (`PrimeVideoProvider.cs`,
+  id `primevideo`) implements `IPlayableContentProvider`,
+  `IRecommendedContentProvider`, `IRegionalProvider`, `IProxyConfigurableProvider`,
+  `IAuthConfigurableProvider`, `IQrLoginProvider`.
+  `StartQrLoginAsync` → codepair (loginId = codepair JSON,
+  DisplayCode = public_code, Payload = QR URL, ExpiresAt = now+expires_in);
+  `PollQrLoginAsync` → `/auth/register` poll (401 = Pending; bearer token JSON
+  stored as ProviderCredentials.Token); `ConfigureAsync` reads access_token.
+  Live test: start gives `https://app.primevideo.com/mytv?r=web&code=F4FHUE`, poll → Pending.
+* Main csproj: ProjectReference + Compile/None/EmbeddedResource Remove + VodPlugin copy.
+* Catalog/search/playback methods are placeholders for the next slices
+  (endpoints known from the Unshackle AMZN config: details getDetailPage /
+  getDetailWidgets, GetVodPlaybackResources, GetWidevineLicense/GetPlayReadyLicense,
+  atv-ps*.primevideo.com host, etc.).
