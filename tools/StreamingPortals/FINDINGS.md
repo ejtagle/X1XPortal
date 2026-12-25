@@ -486,3 +486,46 @@ From the extracted DSS config (`services.explore` / `services.content`):
   BootstrapConfiguration (getApiKey / getYpServiceId), not from the cached
   config JSON. Next: locate the apiKey/ypServiceId literals in the (obfuscated)
   app init or from runtime capture/logcat.
+
+## Round 15 — Disney+ anonymous device token obtained!
+
+* Found the apiKey literal in `defpackage.jfl.java` (SdkApplicationCredentials):
+  - clientId `disney-svod-3d9324fc`
+  - apiKey `ZGlzbmV5JmFuZHJvaWQmMS4wLjA.bkeb0m230uUhv8qrAXuNu39tbE_mD5EEhM_NAcohjyA`
+  - (also a hulu-gemini-14c6da38 key — irrelevant)
+  `ApiKeyRequestPreparer` adds `Authorization: Bearer {apiKey}` to the
+  orchestration GraphQL requests.
+* **registerDevice works** with `Authorization: Bearer <apiKey>` on
+  `POST https://disney.api.edge.bamgrid.com/graph/v1/device/graphql`
+  (bamsdk headers: client-id disney-svod-3d9324fc, platform android/google/handset,
+  version 27.0.0, X-DSS-Edge-Accept …). GraphQL validation needed
+  `attributes.preloadAttributes.isPreloaded: true` (first try: 400
+  "…isPreloaded Expected non-null value").
+  Request query:
+  `mutation registerDevice($registerDevice: RegisterDeviceInput!) { registerDevice(registerDevice: $registerDevice) { __typename } }`
+  variables: applicationRuntime google, deviceFamily android, deviceLanguage en,
+  deviceProfile handset, devicePlatformId android,
+  attributes {brand google, manufacturer Google, model Pixel 7, modelNumber Pixel 7,
+  operatingSystem Android, operatingSystemVersion 15, browserName/BrowserVersion null,
+  osDeviceIds [], preloadAttributes {isPreloaded:true}}, metadata null.
+  → **200** `data.registerDevice.__typename = RegisterDeviceResult`.
+  The token comes in the GraphQL envelope, NOT data:
+  `extensions.sdk.token.{accessToken (JWT ~4.6 KB), accessTokenType:"Device",
+  expiresIn:14400, refreshToken, tokenType:"Bearer"}`;
+  also `extensions.sdk.session` (device id 60f166e9-…, platform android, location,
+  entitlements []), `extensions.sdk.grant.device.assertion`, features.
+* With that anonymous device access token:
+  `GET https://disney.api.edge.bamgrid.com/explore/v1.10/search?query=moana`
+  `Authorization: Bearer <accessToken>` + bamsdk headers →
+  auth accepted but **400 invalid-request** (tried handset headers from our
+  registerDevice, and the slyguy addon's TV headers: platform android/google/tv,
+  platform-id android-tv, sdk 19.0.0, app 26.6.0+rc5-2026.04.21.0,
+  x-bamsdk-transaction-id uuid; also explore v1.0 with searchTerm / query → 400).
+  → The token works; the explore search call still needs the right parameter
+  shape/version.
+* Reference: matthuisman/slyguy.addons `slyguy.disney.plus-0.20.34.zip`
+  (`resources/lib/api.py`): `search(query)` does
+  `GET explore/{EXPLORE_VERSION}/search` with params `{query}` and
+  EXPLORE_VERSION `v1.10` (their headers are TV-platform). Their flow logs in
+  first (user token), maybe explore search requires a profile/account token
+  rather than the anonymous device token (but anonymous token gives 400 not 401).
