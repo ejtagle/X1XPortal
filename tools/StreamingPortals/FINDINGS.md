@@ -356,3 +356,15 @@ payload, then find how the TV polls that login (DSS EventEdge
   with the device bearer token (from QR), then license endpoints
   `/playback/drm-vod/GetWidevineLicense|GetPlayReadyLicense`, plus details APIs
   `/gp/video/api/getDetailPage` / `getDetailWidgets`, `/acm/GetConfiguration/WebClient`.
+
+## Round 9 — Prime Video recommended feed + detail-API probe
+
+* primevideo.com homepage/storefront/region pages have **no** `/detail/` links
+  (tried `/storefront`, `/?language=en_US`, `/region/eu` — all ~280 KB, 0 cards).
+* Generic search queries do return cards: `phrase=popular` → 40 articles,
+  `phrase=amazon original` → 40 articles; empty phrase → 0.
+  → `GetRecommendedAsync` now runs both queries and de-dupes → **live: 79 hits**
+  (The Boys, Harry Potter…, Mamma Mia!, Hazbin Hotel, …).
+* `GET https://www.primevideo.com/gp/video/api/getDetailPage?titleID=…&isElcano=1&sections=Atf,Btf`
+  anonymously → HTTP 400 HTML (6.6 KB), so the JSON detail API needs the
+  session/cookies/token. The HTML detail scraper remains the anonymous path.

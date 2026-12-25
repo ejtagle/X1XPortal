@@ -250,8 +250,22 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
         return list;
     }
 
-    public Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
+    /// <summary>No public content feed exists on primevideo.com (the homepage has
+    /// no detail links), so the suggestions feed reuses the public search page
+    /// with broad queries and de-duplicates the combined cards.</summary>
+    public async Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct)
+    {
+        var list = new List<ProviderSearchHit>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var q in new[] { "popular", "amazon original" })
+        {
+            var hits = await SearchAsync(q, ct).ConfigureAwait(false);
+            foreach (var h in hits)
+                if (seen.Add(h.ItemId)) list.Add(h);
+            if (list.Count >= 60) break;
+        }
+        return list;
+    }
 
     /// <summary>Scrape the public detail page (title, meta description, "Released YYYY").
     /// Playback renditions are not available yet — Qualities stays empty.</summary>
