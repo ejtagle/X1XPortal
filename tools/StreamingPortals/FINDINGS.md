@@ -458,3 +458,31 @@ From the extracted DSS config (`services.explore` / `services.content`):
     token:delivered:grant / token:obtained:grant / registerDevice (seen in WSA logcat).
 * Next: replicate registerDevice → grant → access token, then call explore/search
   (or the content search endpoints) with `Authorization: Bearer`.
+
+## Round 14 — Disney+ registerDevice attempt (needs app apiKey)
+
+* Device inputs from the SDK code:
+  - `DeviceMetadata(applicationRuntime = device.getApplicationRuntime(),
+    attributes, deviceFamily, language = Locale.getDefault().getLanguage(),
+    deviceProfile, devicePlatformId = commonValues "platformId")`.
+  - Cached config commonValues: `platformId = "android"`.
+  - From the bootstrap URL path: deviceFamily `android`, applicationRuntime `google`,
+    deviceProfile `handset`, SDK version `27.0.0`.
+  - `DeviceAttributes` fields (DefaultDeviceAttributeProvider):
+    `manufacturer, model, operatingSystem, operatingSystemVersion, brand,
+     browserName?, browserVersion?, osDeviceIds[], preloadAttributes{}, modelNumber`.
+    (OS = "Android"; brand/manufacturer/model from Build; ids from MediaDrm/storage.)
+  - `RegisterDeviceInput` fields: applicationRuntime, attributes, deviceFamily,
+    deviceLanguage, deviceProfile, metadata {isTest}, devicePlatformId.
+* Tried POST `https://disney.api.edge.bamgrid.com/graph/v1/device/graphql`
+  with the registerDevice mutation + a Pixel-7-like device block and headers
+  X-BAMSDK-Client-ID disney-svod-3d9324fc / X-BAMSDK-Platform android/google/handset /
+  X-BAMSDK-Version 27.0.0 / X-DSS-Edge-Accept … →
+  **401 `{"errors":[{"code":"api-key.invalid","description":"auth.missing"}]}`**
+  (`x-dss-edge: auth.missing`).
+* The missing header is the DSS **apiKey**: config commonHeaders include
+  `X-Request-Yp-Id: {ypServiceId}` and the token exchange uses
+  `Authorization: Bearer {apiKey}`. These come from the app's
+  BootstrapConfiguration (getApiKey / getYpServiceId), not from the cached
+  config JSON. Next: locate the apiKey/ypServiceId literals in the (obfuscated)
+  app init or from runtime capture/logcat.
