@@ -315,6 +315,33 @@ and playback egress.
 * WireGuard playback sessions (VPN.lat profiles) expose their loopback SOCKS5
   server the same way: native SOCKS5 for libcurl mpv, bridge for the rest.
 
+### QR-code / device-link sign-in
+
+Components can optionally implement `IQrLoginProvider`
+(`X1XPortal.Abstractions/IQrLoginProvider.cs`): `StartQrLoginAsync` returns a
+`QrLoginStart` (LoginId, Payload to encode as QR, ExpiresAt, optional
+DisplayCode / Instructions) and `PollQrLoginAsync(loginId)` returns Pending /
+Confirmed (with credentials) / Expired / Failed. The provider-credentials dialog
+renders a **Sign in with QR code…** button for such components and opens
+`QrLoginForm` (QR image + optional short code + status, polled every 2 s). On
+success the returned credentials are stored in `ProviderCredentials` and applied
+through the ordinary `ConfigureAsync` path.
+
+Implemented by:
+
+* **Portal (Xuper)** — `qr/token` (`{type:"2"}` → `{qrtoken}`, shown as the QR
+  payload); the phone app approves it and the host polls `v5/qr/getResult`
+  (`{qrtoken}` → `status` / `userInfo`). Confirmed `userInfo` (userId +
+  userToken + portalCode JSON) is saved as `ProviderCredentials.Token`;
+  `PortalClient.ConfigureAsync` installs it directly into the session.
+* **Plex** — PIN / link-code flow: `POST https://plex.tv/api/v2/pins` gives a
+  4-character code + pin id (the QR opens `https://plex.tv/link`, the code is
+  shown under it), `GET https://plex.tv/api/v2/pins/{id}` returns `authToken`
+  once approved. The token is stored as `ProviderCredentials.Token` (same as a
+  pasted X-Plex-Token).
+
+QR rendering uses the `QRCoder` NuGet package.
+
 ## Project layout
 
 ```
@@ -340,11 +367,13 @@ X1XPortalClient/
 │   ├── MainForm.Guide.cs        EPG tab
 │   ├── EpgService.cs / EpgGrid.cs
 │   ├── ProviderLoginDialog.cs / ProxySettingsDialog.cs
+│   ├── QrLoginForm.cs            QR / link-code sign-in dialog (IQrLoginProvider)
 │   ├── FlagImage.cs / LanguageFlag.cs / CountryFlag.cs / SourceIcons.cs
 │   ├── ImageLoader.cs / ListCache.cs / SubtitleHttp.cs
 │   └── PlayerLauncher.cs        (see root)
 ├── X1XPortal.Abstractions/      contracts shared by app + plugins
 │   ├── IWidevineCdm.cs           CDM contract (+ IWidevineCdmCapabilities: key inventory / display name)
+│   ├── IQrLoginProvider.cs       optional QR / device-link sign-in capability
 │   ├── WidevineCdmHost.cs        CDM plugin loader (plugins\cdm\*.dll) + browser CDM discovery helpers
 │   ├── PluginPaths.cs            the three plugin kinds and their folders
 │   ├── IContentProvider.cs / ProviderHost.cs   VOD/LiveTV provider plugin host (plugins\vod\)

@@ -88,6 +88,23 @@ public sealed class ProviderLoginDialog : Form
                 Controls.Add(token);
                 fy += 28;
             }
+            if (p is IQrLoginProvider qr)
+            {
+                // QR / device-link sign-in: the provider starts a session, the
+                // dialog shows the QR and polls until the phone approves it.
+                var qrButton = new Button { Text = "Sign in with QR code…", Location = new Point(60, fy), Width = 180 };
+                qrButton.Click += async (_, _) =>
+                {
+                    using var qrForm = new QrLoginForm(qr, p.DisplayName);
+                    if (qrForm.ShowDialog(this) != DialogResult.OK || qrForm.Credentials is null) return;
+                    _settings.ProviderCredentials[p.Id] = qrForm.Credentials;
+                    _settings.Save();
+                    DialogResult = DialogResult.OK;
+                    Close();
+                };
+                Controls.Add(qrButton);
+                fy += 32;
+            }
             _rows.Add((p, user, pass, token));
             y = fy + 12;   // next row starts below this provider's last field
         }

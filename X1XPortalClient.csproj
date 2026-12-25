@@ -193,6 +193,9 @@
     <None Remove="tools\**" />
     <EmbeddedResource Remove="tools\**\*" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.10.0" />
+  </ItemGroup>
 
   <!-- Copy provider plugin assemblies into plugins\ beside the exe (and into
        the publish folder when publishing) -->

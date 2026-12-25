@@ -117,6 +117,56 @@ public sealed class PlexClient : IDisposable
         catch { return null; }
     }
 
+    /// <summary>Plex PIN ("link code") login: POST /api/v2/pins returns a short
+    /// code to enter at https://plex.tv/link plus the PIN id to poll.  This is
+    /// the flow Plex TV apps use for sign-in from a phone/browser (works with
+    /// Google/Apple accounts and 2FA, which the password sign-in cannot).</summary>
+    public async Task<(int Id, string Code, DateTimeOffset ExpiresAt)?> CreatePinAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://plex.tv/api/v2/pins")
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+            };
+            ApplyIdentity(req);
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("id", out var idEl) || !root.TryGetProperty("code", out var codeEl)) return null;
+            var id = idEl.GetInt32();
+            var code = codeEl.GetString() ?? "";
+            if (string.IsNullOrEmpty(code)) return null;
+            var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+            if (root.TryGetProperty("expiresAt", out var ea) && ea.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(ea.GetString(), out var parsed))
+                expires = parsed;
+            else if (root.TryGetProperty("expiresIn", out var ei) && ei.TryGetInt32(out var secs))
+                expires = DateTimeOffset.UtcNow.AddSeconds(secs);
+            return (id, code, expires);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Polls a Plex PIN: returns the account authToken once the user has
+    /// approved it at https://plex.tv/link, else null (still waiting / expired).</summary>
+    public async Task<string?> PollPinAsync(int id, CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://plex.tv/api/v2/pins/{id}");
+            ApplyIdentity(req);
+            using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            return doc.RootElement.TryGetProperty("authToken", out var t) && t.ValueKind == JsonValueKind.String
+                ? t.GetString()
+                : null;
+        }
+        catch { return null; }
+    }
+
     private void ApplyIdentity(HttpRequestMessage req)
     {
         req.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", _clientId);

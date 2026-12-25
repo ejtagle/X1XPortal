@@ -10,7 +10,7 @@ using X1XPortalClient.Net;
 
 namespace X1XPortalClient.Portal;
 
-public sealed class PortalClient : IDisposable, IPortalBackend
+public sealed class PortalClient : IDisposable, IPortalBackend, IQrLoginProvider
 {
     public const string AppId = "com.xutv.x1x";
     public const string ApkVer = "49920";
@@ -52,7 +52,7 @@ public sealed class PortalClient : IDisposable, IPortalBackend
     public string Id => ProviderId;
     public string DisplayName => "Portal (X1X account)";
     public ProviderAuthKind AuthKinds => ProviderAuthKind.UserPassword;
-    public string? AuthHint => "Xuper (X1X) portal account — user + password. " +
+    public string? AuthHint => "Xuper (X1X) portal account — user + password, or scan a QR code with the Xuper app on your phone. " +
                                "When empty the app keeps using anonymous access (device activation / seed pool).";
 
     /// <summary>Apply account credentials: exchanges them via v8/login and
@@ -60,10 +60,93 @@ public sealed class PortalClient : IDisposable, IPortalBackend
     /// the portal rejects the credentials — the session stays as-is.</summary>
     public async Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
     {
+        // QR-login credentials carry the userInfo JSON blob captured by
+        // PollQrLoginAsync (userId / userToken / portalCode …) — install it
+        // directly, there is no password to exchange.
+        if (!string.IsNullOrWhiteSpace(credentials.Token) && TryInstallToken(credentials.Token!))
+            return true;
+
         if (string.IsNullOrWhiteSpace(credentials.UserName) || string.IsNullOrEmpty(credentials.Password))
             return false;
         var result = await LoginAsync(credentials.UserName.Trim(), credentials.Password, ct).ConfigureAwait(false);
         return result.ReturnCode == "0" && result.Data is { } ld && !string.IsNullOrEmpty(ld.UserId);
+    }
+
+    /// <summary>Installs a session from a QR-login token blob (the JSON userInfo
+    /// returned by v5/qr/getResult). False when the blob is not a portal session.</summary>
+    private bool TryInstallToken(string token)
+    {
+        try
+        {
+            var l = JsonSerializer.Deserialize<LoginData>(token);
+            if (l is null || string.IsNullOrEmpty(l.UserId) || string.IsNullOrEmpty(l.UserToken)) return false;
+            Session.Install(l.UserId, l.UserToken, string.IsNullOrEmpty(l.PortalCode) ? Session.PortalCode : l.PortalCode);
+            if (!string.IsNullOrEmpty(l.AccountType)) Session.AccountType = l.AccountType;
+            if (int.TryParse(l.HeartBeatTime, out var hb)) Session.HeartbeatSeconds = Math.Clamp(hb, 30, 3600);
+            Session.TouchSession();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /* ─────────────────────── QR-code login (IQrLoginProvider) ─────────────────────── */
+
+    /// <summary>Starts the TV form-factor QR login: asks the portal for a
+    /// qrtoken (qr/token, type 2).  The phone app authorises it; the host polls
+    /// v5/qr/getResult.  The QR payload is the qrtoken itself.</summary>
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        try
+        {
+            // type "2" = "give me a QR login token" (type "1" answers "not logged in").
+            var r = await PostEnvelopeAsync<JsonElement>("/api/portalCore/qr/token",
+                new { type = "2" }, processResult: false, ct: ct).ConfigureAwait(false);
+            if (r.ReturnCode != "0") return null;
+            if (r.Data.ValueKind != JsonValueKind.Object || !r.Data.TryGetProperty("qrtoken", out var t)) return null;
+            var token = t.GetString();
+            if (string.IsNullOrEmpty(token)) return null;
+            return new QrLoginStart(
+                LoginId: token,
+                Payload: token,
+                ExpiresAt: DateTimeOffset.UtcNow.AddMinutes(3),
+                Instructions: "Scan this QR code with the Xuper app on your phone to sign in. Keep this window open until the phone confirms.");
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Polls v5/qr/getResult for the qrtoken.  The login is confirmed
+    /// when the server returns a userInfo carrying userId + userToken; that JSON
+    /// blob becomes ProviderCredentials.Token (later installed by ConfigureAsync).</summary>
+    public async Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct)
+    {
+        try
+        {
+            var r = await PostEnvelopeAsync<JsonElement>("/api/portalCore/v5/qr/getResult",
+                new { qrtoken = loginId }, processResult: false, ct: ct).ConfigureAwait(false);
+            if (r.ReturnCode != "0")
+                return QrLoginResult.Failed(string.IsNullOrEmpty(r.ErrorMessage) ? $"QR login returned {r.ReturnCode}" : r.ErrorMessage);
+            if (r.Data.ValueKind != JsonValueKind.Object) return QrLoginResult.Pending();
+
+            // Confirmed as soon as the server hands us an authenticated user.
+            if (r.Data.TryGetProperty("userInfo", out var ui) && ui.ValueKind == JsonValueKind.Object
+                && ui.TryGetProperty("userId", out var uid) && uid.ValueKind == JsonValueKind.String
+                && !string.IsNullOrEmpty(uid.GetString())
+                && ui.TryGetProperty("userToken", out var ut) && ut.ValueKind == JsonValueKind.String
+                && !string.IsNullOrEmpty(ut.GetString()))
+            {
+                return QrLoginResult.Confirmed(new ProviderCredentials { Token = ui.GetRawText() });
+            }
+
+            var status = r.Data.TryGetProperty("status", out var st)
+                ? (st.ValueKind == JsonValueKind.String ? st.GetString() : st.ToString()) : null;
+            // status "1" = waiting for the phone. Other values are treated as still
+            // waiting until the caller's expiry time (the full enum is unknown).
+            return QrLoginResult.Pending(status == "1" ? null : $"status {status}");
+        }
+        catch (Exception ex)
+        {
+            return QrLoginResult.Failed(ex.Message);
+        }
     }
 
     public PortalClient(string primaryServer, string backupServer, Session session,

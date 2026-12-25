@@ -11,7 +11,7 @@ namespace X1XPortalClient.Plex;
 /// variants; live: the EPG part m3u8, whose variants embed the token in the
 /// query string).
 /// </summary>
-public sealed class PlexProvider : IPlayableContentProvider, IAuthConfigurableProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider
+public sealed class PlexProvider : IPlayableContentProvider, IAuthConfigurableProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider, IQrLoginProvider
 {
     private PlexClient _client;
 
@@ -36,7 +36,34 @@ public sealed class PlexProvider : IPlayableContentProvider, IAuthConfigurablePr
     }
 
     public ProviderAuthKind AuthKinds => ProviderAuthKind.Token | ProviderAuthKind.UserPassword;
-    public string? AuthHint => "Plex: anonymous free tier needs no account; optionally sign in with a plex.tv email + password or paste an X-Plex-Token.";
+    public string? AuthHint => "Plex: anonymous free tier needs no account; optionally sign in with a plex.tv email + password, paste an X-Plex-Token, or use the QR / link-code sign-in.";
+
+    /* ── QR / link-code sign-in (IQrLoginProvider) ── */
+
+    /// <summary>Plex PIN flow: a short code to enter at https://plex.tv/link
+    /// (the QR code opens that page) and a PIN id the host polls until the
+    /// account token arrives.</summary>
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        var pin = await _client.CreatePinAsync(ct).ConfigureAwait(false);
+        if (pin is null) return null;
+        var (id, code, expires) = pin.Value;
+        return new QrLoginStart(
+            LoginId: id.ToString(),
+            Payload: "https://plex.tv/link",
+            ExpiresAt: expires,
+            Instructions: $"Scan the QR code on your phone (it opens plex.tv/link) and enter the code {code}, or open https://plex.tv/link and type it there.",
+            DisplayCode: code);
+    }
+
+    public async Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct)
+    {
+        if (!int.TryParse(loginId, out var id)) return QrLoginResult.Failed("invalid Plex PIN id");
+        var token = await _client.PollPinAsync(id, ct).ConfigureAwait(false);
+        return string.IsNullOrEmpty(token)
+            ? QrLoginResult.Pending()
+            : QrLoginResult.Confirmed(new ProviderCredentials { Token = token });
+    }
 
     public async Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
     {
