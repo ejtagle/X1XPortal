@@ -35,6 +35,7 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
     private DateTimeOffset _tokenExpiry;
     private string _region = "US";
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
+    private readonly Dictionary<string, (string Title, long RuntimeMs)> _searchHits = new(StringComparer.Ordinal);
 
     private const string DisneyClientId = "disney-svod-3d9324fc";
     private const string DisneyApiKey = "ZGlzbmV5JmFuZHJvaWQmMS4wLjA.bkeb0m230uUhv8qrAXuNu39tbE_mD5EEhM_NAcohjyA";
@@ -288,6 +289,7 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                                 ItemId: "entity-" + id, Title: title, Subtitle: null,
                                 DurationText: ms > 0 ? TimeSpan.FromMilliseconds(ms).ToString(@"h\:mm") : null,
                                 ExtraText: kind, ThumbnailUrl: null));
+                            lock (_searchHits) _searchHits["entity-" + id] = (title, ms);
                         }
                     }
                     if (list.Count > 0) return list;
@@ -327,6 +329,16 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
     /// genres). Qualities stays empty — DSS playback is not wired yet.</summary>
     public async Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
     {
+        // Search hits (content getSiteSearch) have a different id space than the
+        // browse/entity-<uuid> pages (404). Serve their basic details from the
+        // hit data cached by SearchAsync: title + runtime (synopsis/qualities stay null).
+        lock (_searchHits)
+        {
+            if (_searchHits.TryGetValue(itemId, out var sh))
+                return new ProviderContentDetails(sh.Title, null, sh.RuntimeMs / 1000, false, null,
+                    Array.Empty<ProviderQualityOption>(), Array.Empty<ProviderAudioOption>(),
+                    Array.Empty<ProviderSubtitleOption>(), Array.Empty<ProviderSkipSegment>());
+        }
         try
         {
             using var http = MakeHttp();

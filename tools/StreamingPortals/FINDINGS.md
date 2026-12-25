@@ -564,3 +564,23 @@ From the extracted DSS config (`services.explore` / `services.content`):
   homepage entity-UUID space differs. `GetContentAsync` still works only for
   homepage-feed IDs. Next: find the contentId→browse entity mapping (or build
   details from the search hit data directly).
+
+## Round 17 — search hit → details: getPage probe + search-hit cache fallback
+
+* Tried the content `getPage` endpoint with the search hit ids as refId
+  (`contentId`, `mediaId`, `programId`, `encodedFamilyId`, `familyId`,
+  `encodedParentOf`) and refIdType variants (entity, deeplinkId, contentId,
+  programId, mediaId, encodedFamilyId):
+  - `…/svc/content/Page/version/5.1/region/AR/audience/k-false,l-true/maturity/1850/language/en-US/{type}/{id}`
+    → **400 `{"code":400,"error":"Get Page API is available only from 6.0 onwards"}`**
+  - version **6.0** → 200 but `{"data":{}}` for all of those ids/types.
+  → no mapping found this way.
+* Implemented a cache fallback instead: `SearchAsync` stores the hit data
+  (title + runtimeMillis) keyed by `entity-<contentId>`; `GetContentAsync`
+  returns `ProviderContentDetails(title, runtime)` from that cache when the
+  browse page isn’t available (synopsis/qualities null).
+  **Live test:** SearchAsync("moana") → GetContentAsync("entity-42dc2dbf-…") →
+  title Moana, len 6725 s ✔
+* Remaining: proper synopsis/qualities for search hits (explore getPage needs
+  real page ids), playback (playbackUrls are in the search hit JSON but need
+  DRM/licensing investigation).
