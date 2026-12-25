@@ -744,7 +744,7 @@ public sealed partial class MainForm
                     // when the local relay is used, the relay itself egresses; mpv
                     // must not be pointed at the bridge for its loopback URL.
                     var proc = PlayerLauncher.Play(player, playUrl, DownloadSubtitleIfNeeded(), null, _settings, isLive: true,
-                        proxyUrl: dc.DirectHeaders is { Count: > 0 } ? null : (wgSession?.HttpProxyUrl ?? ProxySupport.ProxyUrlFor(egress)));
+                        proxy: dc.DirectHeaders is { Count: > 0 } ? null : (wgSession?.LoopbackConfig ?? egress));
                     if (wgSession is not null && proc is not null)
                     {
                         var s = wgSession;

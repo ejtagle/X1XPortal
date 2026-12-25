@@ -97,17 +97,15 @@ public sealed partial class MainForm
             }
     }
 
-    /// <summary>Proxy URL for a provider id: the loopback bridge of the
-    /// region's SOCKS5 proxy ("plutotv:us" → the US proxy's bridge), or null
-    /// for direct access (base id or unconfigured country).</summary>
-    private string? ProxyUrlForProvider(string providerId)
+    /// <summary>The SOCKS5 proxy for a provider id's region ("plutotv:us" → the
+    /// user's US proxy), or null for direct access (base id or no proxy).</summary>
+    private ProxyConfig? ProxyForProvider(string providerId)
     {
         var idx = providerId.IndexOf(':');
         if (idx <= 0) return null;
         var cc = providerId[(idx + 1)..];
-        var proxy = _settings.Proxies.FirstOrDefault(p =>
+        return _settings.Proxies.FirstOrDefault(p =>
             string.Equals(p.Country, cc, StringComparison.OrdinalIgnoreCase));
-        return proxy is null ? null : ProxySupport.ProxyUrlFor(proxy);
     }
 
     /// <summary>🔑 button: let the user enter credentials for every component
@@ -357,12 +355,12 @@ public sealed partial class MainForm
             // playback-only WireGuard egress for this provider's region (if a
             // WireGuard profile for that country is configured)
             PlaybackProxySession? wgSession = null;
-            var providerProxyUrl = ProxyUrlForProvider(hit.ProviderId);
+            var providerProxy = ProxyForProvider(hit.ProviderId);
             var colon = hit.ProviderId.IndexOf(':');
             if (colon > 0)
             {
                 wgSession = await PlaybackProxies.TryStartAsync(_settings, hit.ProviderId[(colon + 1)..]);
-                if (wgSession is not null) providerProxyUrl = wgSession.HttpProxyUrl;
+                if (wgSession is not null) providerProxy = wgSession.LoopbackConfig;
             }
 
             System.Diagnostics.Process? proc;
@@ -370,7 +368,7 @@ public sealed partial class MainForm
             {
                 proc = PlayerLauncher.Play(player, session.PrimaryUrl, session.SubtitlePath, null, _settings,
                     isLive: session.IsLive, secondUrl: session.SecondaryUrl, ipcPipeName: pipeName, vlcRcPort: rcPort,
-                    proxyUrl: providerProxyUrl);
+                    proxy: providerProxy);
             }
             catch
             {

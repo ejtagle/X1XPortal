@@ -62,7 +62,11 @@ public static class MpvLauncher
 	{
 		// 1. User-configured path — use it if valid
 		var known = settings.MpvPath;
-		if (!string.IsNullOrWhiteSpace(known) && File.Exists(known)) return known;
+		if (!string.IsNullOrWhiteSpace(known) && File.Exists(known))
+		{
+			MpvCapabilities.SupportsNativeSocks5(settings, known);   // cached probe, once per binary
+			return known;
+		}
 	
 		// 2. Auto-detect (same dir as EXE, Program Files, PATH, registry)
 		known = FindMpv();
@@ -70,6 +74,7 @@ public static class MpvLauncher
 		{
 			settings.MpvPath = known;
 			settings.Save();
+			MpvCapabilities.SupportsNativeSocks5(settings, known);
 			return known;
 		}
 	
@@ -84,6 +89,7 @@ public static class MpvLauncher
 		if (ofd.ShowDialog(owner) != DialogResult.OK) return null;
 		settings.MpvPath = ofd.FileName;
 		settings.Save();
+		MpvCapabilities.SupportsNativeSocks5(settings, ofd.FileName);
 		return ofd.FileName;
 	}
 
@@ -109,7 +115,14 @@ public static class MpvLauncher
 		if (!string.IsNullOrWhiteSpace(ipcPipeName))
 			psi.ArgumentList.Add($"--input-ipc-server=\\\\.\\pipe\\{ipcPipeName}");
 		if (!string.IsNullOrWhiteSpace(proxyUrl))
+		{
 			psi.ArgumentList.Add($"--http-proxy={proxyUrl}");
+			// A socks5/socks5h URL only works on the libcurl network backend (the
+			// capability probe saw --curl-enabled). Make sure it is on even for
+			// builds whose default is off (older FFmpeg).
+			if (proxyUrl.StartsWith("socks", StringComparison.OrdinalIgnoreCase))
+				psi.ArgumentList.Add("--curl-enabled=yes");
+		}
 		psi.ArgumentList.Add("--force-window=yes");
 		psi.ArgumentList.Add("--keep-open=no");
 		// Keep terminal output minimal (no per-frame status line flooding the redirected pipes).

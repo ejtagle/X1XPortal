@@ -32,19 +32,33 @@ public sealed class ProxySettingsDialog : Form
         ForeColor = SystemColors.GrayText,
         Text = "Each proxy country instantiates regional provider instances (e.g. PlutoTV US). Community IPTV plays through the selected country's egress when checked.",
     };
+    private readonly CheckBox _chkBridge = new()
+    {
+        Text = "Always use the HTTP→SOCKS5 bridge for mpv (disable native SOCKS5)",
+        Location = new Point(12, 352),
+        AutoSize = true,
+    };
+    private readonly Label _lblMpvProxy = new()
+    {
+        Location = new Point(12, 378),
+        AutoSize = true,
+        MaximumSize = new Size(600, 0),
+        ForeColor = SystemColors.GrayText,
+    };
 
     public ProxySettingsDialog(AppSettings settings, ISocks5ListProvider? socks = null)
     {
         _settings = settings;
         _socks = socks;
         _chkCommunity.Checked = settings.UseProxyForCommunity;
+        _chkBridge.Checked = settings.ForcePlayerProxyBridge;
         Text = "Network / proxies";
         Font = new Font("Segoe UI", 9f);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(624, 416);
+        ClientSize = new Size(624, 456);
 
         var lblCountry = new Label { Text = "Home country:", Location = new Point(12, 30), AutoSize = true };
         var btnDetect = new Button { Text = "Detect", Location = new Point(330, 26), Width = 80 };
@@ -117,7 +131,7 @@ public sealed class ProxySettingsDialog : Form
 
         AcceptButton = btnOk;
         CancelButton = btnCancel;
-        Controls.AddRange(new Control[] { lblCountry, _txtCountry, btnDetect, _lblDetected, _lvProxies, _btnAdd, _btnEdit, _btnRemove, btnFetch, _chkCommunity, _lblHint, btnOk, btnCancel });
+        Controls.AddRange(new Control[] { lblCountry, _txtCountry, btnDetect, _lblDetected, _lvProxies, _btnAdd, _btnEdit, _btnRemove, btnFetch, _chkCommunity, _lblHint, _chkBridge, _lblMpvProxy, btnOk, btnCancel });
         Shown += async (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(_settings.HomeCountry))
@@ -125,7 +139,32 @@ public sealed class ProxySettingsDialog : Form
                 var cc = await GeoIp.DetectCountryAsync();
                 if (cc is not null) { _txtCountry.Text = cc; _lblDetected.Text = $"Detected: {CountryNames.Name(cc)} ({cc})"; }
             }
+            UpdateMpvProxyLabel();
         };
+    }
+
+    /// <summary>Shows the result of the one-time mpv capability probe (libcurl
+    /// network backend → native SOCKS5 possible) and, if necessary, runs it.</summary>
+    private void UpdateMpvProxyLabel()
+    {
+        try
+        {
+            var mpv = _settings.MpvPath;
+            if (string.IsNullOrWhiteSpace(mpv) || !File.Exists(mpv)) mpv = MpvLauncher.FindMpv();
+            if (string.IsNullOrWhiteSpace(mpv))
+            {
+                _lblMpvProxy.Text = "mpv not found — the bridge override applies once mpv is installed/selected.";
+                return;
+            }
+            var native = MpvCapabilities.SupportsNativeSocks5(_settings, mpv);
+            _lblMpvProxy.Text = native
+                ? "Autodetected: this mpv has the libcurl network backend — SOCKS5 is used directly (no bridge)."
+                : "Autodetected: this mpv has no libcurl network backend — the HTTP→SOCKS5 bridge is used for playback.";
+        }
+        catch (Exception ex)
+        {
+            _lblMpvProxy.Text = "mpv detection failed: " + ex.Message;
+        }
     }
 
     private void RefreshList()
@@ -250,6 +289,7 @@ public sealed class ProxySettingsDialog : Form
         if (DialogResult == DialogResult.OK)
         {
             _settings.UseProxyForCommunity = _chkCommunity.Checked;
+            _settings.ForcePlayerProxyBridge = _chkBridge.Checked;
             var cc = _txtCountry.Text.Trim().ToUpperInvariant();
             if (cc.Length == 2 && cc.All(char.IsLetter))
                 _settings.HomeCountry = cc;

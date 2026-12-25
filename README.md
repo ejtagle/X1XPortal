@@ -265,6 +265,30 @@ A plugin is an assembly exporting a public class implementing the kind's
 contract with a public parameterless constructor; it is loaded into its own
 `AssemblyLoadContext` (contracts unified with the host).
 
+### Proxy transport
+
+Per-country SOCKS5 proxies (`AppSettings.Proxies`) carry provider HTTP traffic
+and playback egress.
+
+* **HttpClient / provider traffic** uses .NET's built-in SOCKS5 support — a
+  `socks5://` `WebProxy` on `SocketsHttpHandler`/`HttpClientHandler` (optional
+  user/password, hostname sent to the proxy for resolution). No bridge.
+* **mpv**: the first time a given mpv binary is seen, `MpvCapabilities` runs
+  `mpv.exe --list-options` once and checks for `--curl-enabled` — that option
+  only exists when mpv has the libcurl network backend, whose `--http-proxy`
+  accepts `socks5h://[user:pass@]host:port`. With it, mpv gets the SOCKS5 URL
+  directly (no bridge). The result is cached in settings
+  (`mpvSupportsSocks5`, `mpvProbeId` = path|size|mtime of the binary) and
+  re-probed when the executable changes.
+* **mpv without libcurl** (FFmpeg-only: it silently ignores non-http:// proxy
+  URLs) and **VLC** (`--http-proxy` is HTTP-only) still get the loopback
+  HTTP→SOCKS5 bridge URL.
+* The Network / proxies dialog shows the autodetection result and has an
+  override checkbox (“Always use the HTTP→SOCKS5 bridge for mpv”) →
+  `forcePlayerProxyBridge` in settings.json.
+* WireGuard playback sessions (VPN.lat profiles) expose their loopback SOCKS5
+  server the same way: native SOCKS5 for libcurl mpv, bridge for the rest.
+
 ## Project layout
 
 ```

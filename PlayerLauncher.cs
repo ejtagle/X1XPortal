@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using X1XPortalClient.Abstractions;
 
 namespace X1XPortalClient;
 
@@ -16,11 +17,27 @@ public static class PlayerLauncher
 
     public static Process? Play(string playerPath, string url, string? subtitleFile, string? audioLanguage,
                                 AppSettings s, bool isLive = false, string? secondUrl = null,
-                                string? ipcPipeName = null, int? vlcRcPort = null, string? proxyUrl = null)
+                                string? ipcPipeName = null, int? vlcRcPort = null, ProxyConfig? proxy = null)
     {
         if (IsMpv(s))
-            return MpvLauncher.Play(playerPath, url, subtitleFile, audioLanguage, isLive, secondUrl, ipcPipeName, proxyUrl);
-        return VlcLauncher.Play(playerPath, url, subtitleFile, audioLanguage, secondUrl, vlcRcPort, proxyUrl);
+            return MpvLauncher.Play(playerPath, url, subtitleFile, audioLanguage, isLive, secondUrl, ipcPipeName,
+                                    MpvProxyUrl(s, playerPath, proxy));
+        // VLC's --http-proxy is HTTP-only: always hand it the loopback bridge.
+        return VlcLauncher.Play(playerPath, url, subtitleFile, audioLanguage, secondUrl, vlcRcPort,
+                                ProxySupport.ProxyUrlFor(proxy));
+    }
+
+    /// <summary>Proxy URL for mpv.  Its libcurl network backend accepts
+    /// socks5h:// URLs natively (autodetected once per mpv binary, cached in
+    /// AppSettings) — in that case the loopback HTTP→SOCKS5 bridge is skipped
+    /// entirely.  Otherwise (old mpv / no libcurl) fall back to the bridge URL,
+    /// unless the user forced the bridge in the network settings.</summary>
+    private static string? MpvProxyUrl(AppSettings s, string mpvPath, ProxyConfig? proxy)
+    {
+        if (proxy is null) return null;
+        if (!s.ForcePlayerProxyBridge && MpvCapabilities.SupportsNativeSocks5(s, mpvPath))
+            return ProxySupport.Socks5UrlFor(proxy);
+        return ProxySupport.ProxyUrlFor(proxy);
     }
 
     /// <summary>Play a stream by resolving the player from settings (no path needed).</summary>

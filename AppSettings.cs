@@ -84,6 +84,22 @@ public sealed class AppSettings
     [JsonPropertyName("useProxyForCommunity")]
     public bool UseProxyForCommunity { get; set; } = true;
 
+    /// <summary>One-time autodetection result for the mpv binary: true when it has
+    /// the libcurl network backend, whose --http-proxy accepts socks5:// URLs
+    /// natively (no loopback HTTP→SOCKS5 bridge needed). null = not probed yet.</summary>
+    [JsonPropertyName("mpvSupportsSocks5")]
+    public bool? MpvSupportsSocks5 { get; set; }
+
+    /// <summary>Identity (path|size|mtime) of the mpv binary the probe result
+    /// belongs to; a changed mpv re-runs the probe.</summary>
+    [JsonPropertyName("mpvProbeId")]
+    public string MpvProbeId { get; set; } = "";
+
+    /// <summary>User override: always use the loopback HTTP→SOCKS5 bridge for
+    /// mpv, even when it supports native SOCKS5 (compatibility over speed).</summary>
+    [JsonPropertyName("forcePlayerProxyBridge")]
+    public bool ForcePlayerProxyBridge { get; set; }
+
     private static string SettingsPath()
     {
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "X1XPortalClient");

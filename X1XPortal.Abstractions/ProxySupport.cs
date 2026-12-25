@@ -53,11 +53,16 @@ public interface IProxyConfigurableProvider
 }
 
 /// <summary>
-/// SOCKS5 egress: .NET 8 has no Socks5HttpHandler, so each configured proxy
-/// gets a tiny loopback HTTP-CONNECT bridge that tunnels through the SOCKS5
-/// server (with optional user/password auth). Providers then just use a plain
-/// <see cref="WebProxy"/> pointing at the bridge — HttpClient, mpv and VLC all
-/// speak HTTP proxy natively, so playback can use the same bridge.
+/// SOCKS5 egress helpers.
+///
+/// HttpClient traffic uses .NET's built-in SOCKS5 support (a socks5://
+/// <see cref="WebProxy"/>; SocketsHttpHandler/HttpClientHandler both accept it,
+/// including user/password auth and proxy-side DNS) — no bridge involved.
+///
+/// Only players that speak nothing but HTTP proxies (mpv builds without the
+/// libcurl backend, and VLC via --http-proxy) get a tiny loopback HTTP-CONNECT
+/// bridge that tunnels through the SOCKS5 server.  mpv with libcurl is handed
+/// a socks5:// URL directly (see <see cref="Socks5UrlFor"/>).
 /// </summary>
 public static class ProxySupport
 {
@@ -85,17 +90,39 @@ public static class ProxySupport
     public static string? ProxyUrlFor(ProxyConfig? cfg) =>
         cfg is null ? null : $"http://127.0.0.1:{BridgeFor(cfg).Port}";
 
+    /// <summary>The SOCKS5 endpoint URL without credentials:
+    /// socks5://host:port.  This is what .NET's WebProxy accepts (the runtime
+    /// does not allow the socks5h scheme); its SOCKS5 implementation sends the
+    /// hostname to the proxy (ATYP 3), i.e. SOCKS5h semantics.</summary>
+    public static string Socks5Endpoint(ProxyConfig cfg) => $"socks5://{HostForUrl(cfg.Host)}:{cfg.Port}";
+
+    /// <summary>The socks5h:// URL for libcurl-based mpv (--http-proxy),
+    /// including percent-encoded user:password when configured.  mpv passes
+    /// the string straight to CURLOPT_PROXY; the "h" makes libcurl send the
+    /// hostname to the proxy for resolution (proxy-side DNS, like the bridge
+    /// and .NET's socks5 scheme).  Null for direct access.</summary>
+    public static string? Socks5UrlFor(ProxyConfig? cfg)
+    {
+        if (cfg is null) return null;
+        var userInfo = string.IsNullOrEmpty(cfg.UserName)
+            ? ""
+            : Uri.EscapeDataString(cfg.UserName) + ":" + Uri.EscapeDataString(cfg.Password ?? "") + "@";
+        return $"socks5h://{userInfo}{HostForUrl(cfg.Host)}:{cfg.Port}";
+    }
+
+    private static string HostForUrl(string host) =>
+        host.Contains(':') && !host.StartsWith('[') ? "[" + host + "]" : host;
+
     /// <summary>Build an HttpClient whose traffic egresses through the proxy
-    /// (null = plain client).</summary>
+    /// using .NET's built-in SOCKS5 support (null = plain client).</summary>
     public static HttpClient CreateClient(ProxyConfig? proxy, Action<HttpClientHandler>? configure = null)
     {
         var handler = new HttpClientHandler();
         if (proxy is not null)
         {
-            var bridge = BridgeFor(proxy);
             // System.Web.Proxy is referenced by the app — fully qualify to
             // avoid resolving to that assembly's WebProxy type.
-            handler.Proxy = new System.Net.WebProxy(bridge.Uri);
+            handler.Proxy = new System.Net.WebProxy(Socks5Endpoint(proxy));
             handler.UseProxy = true;
             if (!string.IsNullOrEmpty(proxy.UserName))
                 handler.Proxy.Credentials = new NetworkCredential(proxy.UserName, proxy.Password ?? "");
@@ -107,7 +134,7 @@ public static class ProxySupport
     /// <summary>Build an HttpClient on a <see cref="SocketsHttpHandler"/> — the
     /// handler that supports <see cref="SocketsHttpHandler.PooledConnectionLifetime"/>
     /// (HttpClientHandler has no such property). When <paramref name="proxy"/> is
-    /// set, traffic egresses through the proxy's loopback bridge; null = direct.
+    /// set, traffic egresses through .NET's built-in SOCKS5 support; null = direct.
     /// <paramref name="configure"/> may install a custom ConnectCallback (e.g. the
     /// portal's DoH resolver) for the direct path.</summary>
     public static HttpClient CreateSocketClient(ProxyConfig? proxy, Action<SocketsHttpHandler>? configure = null,
@@ -119,8 +146,7 @@ public static class ProxySupport
         };
         if (proxy is not null)
         {
-            var bridge = BridgeFor(proxy);
-            handler.Proxy = new System.Net.WebProxy(bridge.Uri);
+            handler.Proxy = new System.Net.WebProxy(Socks5Endpoint(proxy));
             handler.UseProxy = true;
             if (!string.IsNullOrEmpty(proxy.UserName))
                 handler.Proxy.Credentials = new NetworkCredential(proxy.UserName, proxy.Password ?? "");
