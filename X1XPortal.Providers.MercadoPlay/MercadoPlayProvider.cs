@@ -9,9 +9,10 @@ namespace X1XPortalClient.MercadoPlay;
 /// playback is DRM-gated (DRM_TODAY), so only the clear trailer/preview HLS
 /// is exposed for now. Series are played through their trailer as well.
 /// </summary>
-public sealed class MercadoPlayProvider : IPlayableContentProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider
+public sealed class MercadoPlayProvider : IPlayableContentProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider, IAuthConfigurableProvider, IQrLoginProvider
 {
     private MercadoPlayClient _client;
+    private string? _userToken;
 
     public MercadoPlayProvider() : this(null) { }
 
@@ -30,7 +31,35 @@ public sealed class MercadoPlayProvider : IPlayableContentProvider, IRecommended
     {
         _client.Dispose();
         _client = new MercadoPlayClient(proxy);
+        if (!string.IsNullOrEmpty(_userToken)) _client.UseAccessToken(_userToken);
     }
+
+    // ── Mercado Play account: QR login (as in the Android TV app) ──
+
+    public ProviderAuthKind AuthKinds => ProviderAuthKind.Token;
+    public string? AuthHint => "Mercado Play account — sign in with the QR code from the Mercado Play app on your phone.";
+
+    public Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
+    {
+        _userToken = string.IsNullOrWhiteSpace(credentials.Token) ? null : credentials.Token;
+        _client.UseAccessToken(_userToken);
+        return Task.FromResult(true);
+    }
+
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        var start = await _client.StartQrLoginAsync(ct).ConfigureAwait(false);
+        if (start is null) return null;
+        return new QrLoginStart(
+            LoginId: start.LoginId,
+            Payload: start.QrCode,
+            ExpiresAt: DateTimeOffset.UtcNow.AddSeconds(start.TtlSeconds),
+            Instructions: "Scan this QR code with the Mercado Play app on your phone to sign in.",
+            DisplayCode: start.ChallengeCode);
+    }
+
+    public Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct) =>
+        _client.PollQrLoginAsync(loginId, ct);
 
     /// <summary>Default catalogue feed (empty query = the AVOD catalogue):
     /// powers the Movies &amp; Series tab's all-sources suggestions list.</summary>

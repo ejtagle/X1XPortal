@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using X1XPortalClient.Abstractions;
 
@@ -569,6 +570,197 @@ public sealed class MercadoPlayClient : IDisposable
             Log?.Invoke($"FetchLicense: exception challenge={challenge.Length}: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
+    }
+
+    // ─────────────────── QR login (Mercado Play Android TV app 1.47.0) ───────────────────
+    // Reverse-engineered from the Android TV APK:
+    //   1. POST https://login-tv.mercadolibre.com/login/transactions  {navigation, context}
+    //        → _embedded.next.challenges[0].data.transaction_id + _embedded.next.links.self.href
+    //   2. POST https://api.mercadolibre.com/mplay/login/qr_challenge  {transaction_id}
+    //        (headers site_id, version) → {challenge_id, challenge_code, qr_code, interval, ttl}
+    //   3. POST …/mplay/login/qr_challenge/{challenge_id}/status  {}
+    //        → {status:"pending"|"approved"|"expired", transaction_code}
+    //   4. PATCH https://login-tv.mercadolibre.com{href}  {responses:[{answer:{transaction_code}, code:"qr_identification", …}]}
+    //        → the authenticated session data (access_token / refresh_token) somewhere in the challenge response.
+
+    public sealed record MercadoQrStart(string LoginId, string QrCode, string? ChallengeCode, int IntervalSeconds, int TtlSeconds);
+
+    private const string LoginTvBase = "https://login-tv.mercadolibre.com";
+    private const string LoginAppVersion = "1.47.0";
+
+    private static Dictionary<string, object?> QrNavigation() => new()
+    {
+        ["application_id"] = "3563883489514486",
+        ["login_type"] = "mplay",
+        ["platform_id"] = "mplay",
+        ["site_id"] = SiteId,
+    };
+
+    private static Dictionary<string, object?> QrContext() => new()
+    {
+        ["app_version"] = LoginAppVersion,
+        ["client_type"] = "tv",
+        ["device_model"] = "Android TV",
+        ["device_name"] = "Android TV",
+        ["client_state"] = new Dictionary<string, object?> { ["device_id"] = DeviceId },
+        ["http_headers"] = new Dictionary<string, object?> { ["user-agent"] = "okhttp/4.12.0" },
+    };
+
+    private static HttpRequestMessage QrRequest(HttpMethod method, string url, string? json = null)
+    {
+        var req = new HttpRequestMessage(method, url);
+        if (json is not null) req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        req.Headers.TryAddWithoutValidation("site_id", SiteId);
+        req.Headers.TryAddWithoutValidation("version", LoginAppVersion);
+        return req;
+    }
+
+    private static string? QrStr(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
+
+    /// <summary>Starts the Mercado Play QR login: returns the qr_code payload and
+    /// a LoginId that packs the challenge id + the transaction challenge href.</summary>
+    public async Task<MercadoQrStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        try
+        {
+            var txJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["navigation"] = QrNavigation(),
+                ["context"] = QrContext(),
+            });
+            using var txReq = new HttpRequestMessage(HttpMethod.Post, LoginTvBase + "/login/transactions")
+            {
+                Content = new StringContent(txJson, Encoding.UTF8, "application/json"),
+            };
+            using var txResp = await Http.SendAsync(txReq, ct).ConfigureAwait(false);
+            if (!txResp.IsSuccessStatusCode) return null;
+            using var txDoc = JsonDocument.Parse(await txResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var txRoot = txDoc.RootElement;
+            string? transactionId = null, href = null;
+            if (txRoot.TryGetProperty("_embedded", out var emb) && emb.TryGetProperty("next", out var next))
+            {
+                if (next.TryGetProperty("challenges", out var chs) && chs.ValueKind == JsonValueKind.Array && chs.GetArrayLength() > 0)
+                {
+                    var c0 = chs[0];
+                    if (c0.TryGetProperty("data", out var data)) transactionId = QrStr(data, "transaction_id");
+                }
+                if (next.TryGetProperty("_links", out var links) && links.TryGetProperty("self", out var self))
+                    href = QrStr(self, "href");
+            }
+            if (string.IsNullOrEmpty(transactionId) || string.IsNullOrEmpty(href)) return null;
+
+            using var qrReq = QrRequest(HttpMethod.Post, ApiBase + "/mplay/login/qr_challenge",
+                JsonSerializer.Serialize(new Dictionary<string, object?> { ["transaction_id"] = transactionId }));
+            using var qrResp = await Http.SendAsync(qrReq, ct).ConfigureAwait(false);
+            if (!qrResp.IsSuccessStatusCode) return null;
+            using var qrDoc = JsonDocument.Parse(await qrResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var qr = qrDoc.RootElement;
+            var challengeId = QrStr(qr, "challenge_id");
+            var qrCode = QrStr(qr, "qr_code");
+            if (string.IsNullOrEmpty(challengeId) || string.IsNullOrEmpty(qrCode)) return null;
+            int interval = qr.TryGetProperty("interval", out var iv) && iv.TryGetInt32(out var i) ? i : 2;
+            int ttl = qr.TryGetProperty("ttl", out var tv) && tv.TryGetInt32(out var t) ? t : 300;
+            // LoginId carries both the poll challenge id and the completion href.
+            return new MercadoQrStart(challengeId + "|" + href, qrCode, QrStr(qr, "challenge_code"), interval, ttl);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Polls the QR challenge. When approved, completes the
+    /// qr_identification challenge and returns the access token as credentials.</summary>
+    public async Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct)
+    {
+        var sep = loginId.IndexOf('|');
+        if (sep <= 0) return QrLoginResult.Failed("invalid login id");
+        var challengeId = loginId[..sep];
+        var href = loginId[(sep + 1)..];
+        try
+        {
+            using var statusReq = QrRequest(HttpMethod.Post,
+                $"{ApiBase}/mplay/login/qr_challenge/{Uri.EscapeDataString(challengeId)}/status", "{}");
+            using var statusResp = await Http.SendAsync(statusReq, ct).ConfigureAwait(false);
+            if (!statusResp.IsSuccessStatusCode) return QrLoginResult.Failed("status HTTP " + (int)statusResp.StatusCode);
+            using var statusDoc = JsonDocument.Parse(await statusResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var st = QrStr(statusDoc.RootElement, "status");
+            if (st == "pending") return QrLoginResult.Pending();
+            if (st == "expired") return QrLoginResult.Expired();
+            if (st != "approved") return QrLoginResult.Pending("status " + st);
+
+            var code = QrStr(statusDoc.RootElement, "transaction_code");
+            if (string.IsNullOrEmpty(code)) return QrLoginResult.Failed("approved without transaction_code");
+
+            var completeJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["responses"] = new object[]
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["answer"] = new Dictionary<string, object?> { ["transaction_code"] = code },
+                        ["code"] = "qr_identification",
+                        ["context"] = QrContext(),
+                        ["navigation"] = QrNavigation(),
+                    },
+                },
+            });
+            var url = href.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? href : LoginTvBase + href;
+            using var completeReq = new HttpRequestMessage(HttpMethod.Patch, url)
+            {
+                Content = new StringContent(completeJson, Encoding.UTF8, "application/json"),
+            };
+            using var completeResp = await Http.SendAsync(completeReq, ct).ConfigureAwait(false);
+            var raw = await completeResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!completeResp.IsSuccessStatusCode) return QrLoginResult.Failed("complete HTTP " + (int)completeResp.StatusCode);
+            using var doc = JsonDocument.Parse(raw);
+            var access = FindString(doc.RootElement, "access_token");
+            var refresh = FindString(doc.RootElement, "refresh_token");
+            if (string.IsNullOrEmpty(access)) return QrLoginResult.Failed("no access_token in challenge response");
+            var tokenJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["access_token"] = access,
+                ["refresh_token"] = refresh,
+            });
+            return QrLoginResult.Confirmed(new ProviderCredentials { Token = tokenJson });
+        }
+        catch (Exception ex) { return QrLoginResult.Failed(ex.Message); }
+    }
+
+    private static string? FindString(JsonElement e, string name)
+    {
+        switch (e.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var p in e.EnumerateObject())
+                {
+                    if (p.Name == name && p.Value.ValueKind == JsonValueKind.String) return p.Value.GetString();
+                    var v = FindString(p.Value, name);
+                    if (v is not null) return v;
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in e.EnumerateArray())
+                {
+                    var v = FindString(item, name);
+                    if (v is not null) return v;
+                }
+                break;
+        }
+        return null;
+    }
+
+    /// <summary>Adopts a QR-login token blob ({"access_token":…,"refresh_token":…}).</summary>
+    public void UseAccessToken(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return;
+        try
+        {
+            using var d = JsonDocument.Parse(token);
+            var access = FindString(d.RootElement, "access_token");
+            if (!string.IsNullOrEmpty(access))
+                Http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        }
+        catch { }
     }
 
     public void Dispose() { }
