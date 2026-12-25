@@ -985,3 +985,17 @@ From the extracted DSS config (`services.explore` / `services.content`):
   (`ItemId: tudum-top10-N`, `ExtraText: Top 10 · #NN`); **SearchAsync** is now a
   title filter over that feed (placeholder).
   No Netflix title ids / details / playback from the page yet.
+
+## Round 42 — Netflix Tudum TV Top-10 page + merged feed
+
+* `https://www.netflix.com/tudum/top10/tv` → 200, 846 KB, TV titles via the same
+  `#top10-num-NN` + img alt pattern: e.g. The Murder of JonBenét Ramsey: Limited
+  Series, Trinity: Season 1, From: Season 1, Pride and Prejudice: Limited Series,
+  Raising The Cannons: Season 1.
+  (`/tudum/top10/tv-shows` and `/tudum/top10/series` just serve the default
+  movies page; the TV page is `/tudum/top10/tv`.)
+* `GetRecommendedAsync` now merges both pages → **20 hits**:
+  `ItemId` `tudum-movies-NN` / `tudum-tv-NN`,
+  `ExtraText` "Movies Top 10 · #NN" / "TV Top 10 · #NN".
+* Also checked settings.json (names only): `ProviderCredentials` and
+  `ProviderData` are empty — no configured accounts exist for authenticated tests.

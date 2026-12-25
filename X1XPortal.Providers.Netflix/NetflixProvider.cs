@@ -61,26 +61,34 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
     public async Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct)
     {
         var list = new List<ProviderSearchHit>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             using var http = MakeHttp();
-            using var resp = await http.GetAsync("https://www.netflix.com/tudum/top10", ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return list;
-            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Match m in Regex.Matches(html, "#top10-num-(\\d+)"))
+            foreach (var (url, prefix, label) in new[]
+                     {
+                         ("https://www.netflix.com/tudum/top10", "tudum-movies-", "Movies Top 10 · #"),
+                         ("https://www.netflix.com/tudum/top10/tv", "tudum-tv-", "TV Top 10 · #"),
+                     })
             {
-                var start = m.Index;
-                var slice = html.Substring(start, Math.Min(4000, html.Length - start));
-                var am = Regex.Match(slice, "alt=\"([^\"]+)\"");
-                if (!am.Success) continue;
-                var title = WebUtility.HtmlDecode(am.Groups[1].Value);
-                if (title.Length == 0 || !seen.Add(title)) continue;
-                var rank = m.Groups[1].Value;
-                list.Add(new ProviderSearchHit(
-                    ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
-                    ItemId: "tudum-top10-" + rank, Title: title, Subtitle: null,
-                    DurationText: null, ExtraText: "Top 10 · #" + rank, ThumbnailUrl: null));
+                using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) continue;
+                var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                foreach (Match m in Regex.Matches(html, "#top10-num-(\\d+)"))
+                {
+                    var start = m.Index;
+                    var slice = html.Substring(start, Math.Min(4000, html.Length - start));
+                    var am = Regex.Match(slice, "alt=\"([^\"]+)\"");
+                    if (!am.Success) continue;
+                    var title = WebUtility.HtmlDecode(am.Groups[1].Value);
+                    var rank = m.Groups[1].Value;
+                    var id = prefix + rank;
+                    if (title.Length == 0 || !seen.Add(id)) continue;
+                    list.Add(new ProviderSearchHit(
+                        ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
+                        ItemId: id, Title: title, Subtitle: null,
+                        DurationText: null, ExtraText: label + rank, ThumbnailUrl: null));
+                }
             }
         }
         catch { }
