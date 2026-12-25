@@ -292,7 +292,7 @@ public sealed partial class MainForm : Form
             Location = new Point(616, 8),
             AutoSize = true,
             ForeColor = SystemColors.GrayText,
-            Text = "providers: plugins\\",
+            Text = "providers: plugins\\vod\\",
         };
         // credentials: every IAuthConfigurable component (the portal backend +
         // the provider plugins that accept accounts) shows up in the dialog.

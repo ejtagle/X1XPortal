@@ -10,7 +10,8 @@ Two ways now work:
    VmpData 2213, chain [2,0], current_process_file_index 0 → field 10 = 5 (§9.9).
 
 This is now integrated in the .NET app: `native/x1xwvforge.dll` (C++ host with
-the forge) + managed `ForgedWidevineCdm` (IWidevineCdm), chosen by
+the forge) + the managed `ForgedWidevineCdm` CDM plugin
+(`X1XPortal.Cdms.WidevineForged`, in `plugins\cdm\`), chosen by
 `WidevineCdmHost.TryCreate`.  Tested end-to-end: `tools/ForgedCdmTest` and
 `tools/CdmTest real` (MercadoPlay: licence 985 B field 10 = 5, decrypt OK). See
 §9.10.
@@ -567,14 +568,20 @@ what we did:
   `x1xwv_destroy`, `x1xwv_key_count`, `x1xwv_usable_key_count/…_key`,
   `x1xwv_last_error`, `x1xwv_restore_peb`.
   Log: `%TEMP%\x1xwvforge.log`.
-* `X1XPortal.Abstractions/Widevine/ForgedWidevineCdm.cs` — `IWidevineCdm`
+* `X1XPortal.Cdms.WidevineForged/ForgedWidevineCdm.cs` — CDM plugin
+  (`X1XPortal.Cdms.WidevineForged.dll`, copied to `plugins\cdm\`): `IWidevineCdm`
   over that DLL (Challenge / Update / Decrypt / Dispose; `UsableKeyIds`,
-  `KeyCount`).
-* `X1XPortal.Abstractions/WidevineCdmHost.cs` `TryCreate`: for an installed
-  Chrome/Edge CDM it tries `ForgedWidevineCdm` first and falls back to the
-  plain managed `ChromeWidevineCdm` if the native DLL is missing.
-* `X1XPortalClient.csproj` copies `native\x1xwvforge.dll` beside the exe.
-* `MercadoPlayDashCdm` uses UsableKeyIds from both CDM types (switch).
+  `KeyCount`), plus `IWidevineKeyInventory` / `IWidevineCdmInfo`.
+* `X1XPortal.Cdms.WidevineNative/` — the plain managed `ChromeWidevineCdm` +
+  `ChromeCdmAbi` CDM plugin (`X1XPortal.Cdms.WidevineNative.dll`, also
+  `plugins\cdm\`).  `WidevineCdmHost.TryCreate` loads `plugins\cdm\*.dll` in
+  file-name order and instantiates the first `IWidevineCdm` that constructs;
+  `WidevineForged` sorts before `WidevineNative`, so it is chosen whenever its
+  native DLL is available.
+* `X1XPortalClient.csproj` copies `native\x1xwvforge.dll` beside the exe (the
+  plugin's `DllImport("x1xwvforge.dll")` resolves from the app directory).
+* `MercadoPlayDashCdm` uses the optional `IWidevineKeyInventory.UsableKeyIds`
+  contract (no concrete-CDM type checks).
 
 **Important:** the PEB patch must stay in place — the CDM re-reads the process
 image when it builds the licence request.  Restoring the PEB right after

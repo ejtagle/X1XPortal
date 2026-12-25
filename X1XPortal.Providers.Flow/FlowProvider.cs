@@ -15,8 +15,9 @@ namespace X1XPortalClient.Flow;
 /// the same breakage (issues #22/#27/#28). Until that changes, ConfigureAsync with
 /// user+password fails; a JWT pasted from a logged-in browser session still works and
 /// unlocks search / details / playback. Playback additionally needs the optional
-/// Widevine CDM module (plugins\widevine\widevine.dll) because Flow content is
-/// Widevine-encrypted DASH; without it StartPlaybackAsync returns null.
+/// Widevine CDM plugin (plugins\cdm\, e.g. X1XPortal.Cdms.WidevineForged.dll)
+/// because Flow content is Widevine-encrypted DASH; without it StartPlaybackAsync
+/// returns null.
 /// </summary>
 public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurableProvider, IStoreAwareProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider
 {

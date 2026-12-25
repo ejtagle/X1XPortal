@@ -9,7 +9,7 @@ namespace X1XPortalClient.UI;
 /// (portal + plugins), detail-panel population (quality / audio / subtitle
 /// combos) and playback of the resolved rendition through the player launcher,
 /// with provider-supplied skip markers (ad skipping). Provider implementations
-/// are loaded from plugins\ by <see cref="ProviderHost"/>; this panel is
+/// are loaded from plugins\vod\ by <see cref="ProviderHost"/>; this panel is
 /// provider-agnostic.
 /// </summary>
 public sealed partial class MainForm

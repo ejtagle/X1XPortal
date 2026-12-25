@@ -10,7 +10,7 @@ namespace X1XPortalClient.Abstractions;
 /// sees this interface, so the portal can be swapped (or a second backend
 /// added) without touching the forms. Anonymous VOD/LiveTV sources are NOT
 /// part of this contract: they come in as provider plugins (IContentProvider /
-/// IPlayableContentProvider / ILiveChannelListProvider) discovered from plugins\.
+/// IPlayableContentProvider / ILiveChannelListProvider) discovered from plugins\vod\.
 ///
 /// Account authentication follows the same pattern as the content providers:
 /// the backend implements <see cref="IAuthConfigurable"/>, so credentials are

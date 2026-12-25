@@ -148,18 +148,30 @@ Behaviour:
 ## Widevine CDM (DRM playback)
 
 DRM-protected streams (Widevine-encrypted DASH, e.g. MercadoPlay and Flow) are
-decrypted through a **Widevine CDM**. The app supports two sources, tried in
-order:
+decrypted through a **Widevine CDM** supplied by a **CDM plugin** — one DLL per
+CDM implementation in `plugins\cdm\` (see [Plugin kinds](#plugin-kinds)).
+Two CDM plugins ship with the app:
 
-1. **A managed .NET module** named `widevine.dll` that you supply (see below).
-2. **The browser's native CDM** — `widevinecdm.dll` shipped with Google Chrome
-   or Microsoft Edge. This is auto-discovered at runtime; no extra install is
-   needed if a Chromium browser is present. *Tools ▸ Widevine CDM…* shows which
-   CDM was found and where it lives; the status bar shows it at startup.
+1. **`X1XPortal.Cdms.WidevineForged`** — drives the browser's native
+   `widevinecdm.dll` inside a forged VMP host (native `x1xwvforge.dll`), so the
+   licence reports platform verification field 10 = 5. This one is picked
+   when it constructs (its DLL name sorts first).
+2. **`X1XPortal.Cdms.WidevineNative`** — the plain managed host over the
+   browser's native `widevinecdm.dll`.
+
+`WidevineCdmHost.TryCreate` scans `plugins\cdm\*.dll` in file-name order, loads
+each into its own `AssemblyLoadContext` (contracts unified with the host's) and
+instantiates every public class implementing `IWidevineCdm` with a public
+parameterless constructor. The first plugin that constructs wins; a missing or
+broken plugin is skipped, never fatal. Each playback session gets a fresh CDM
+instance. *Tools ▸ Widevine CDM…* shows the CDM plugin DLLs and the browser CDM
+path; the status bar shows the active CDM's `DisplayName`.
 
 ### Browser native CDM (auto-discovered)
 
-`WidevineCdmHost` searches, newest version first:
+The browser's `widevinecdm.dll` is auto-discovered at runtime; no extra install
+is needed if a Chromium browser is present. `WidevineCdmHost` searches, newest
+version first:
 
 * `C:\Program Files\Google\Chrome\Application\<version>\WidevineCdm\_platform_specific\win_x64\widevinecdm.dll`
 * `C:\Program Files (x86)\Google\Chrome\Application\…` and the Edge equivalents
@@ -172,11 +184,14 @@ The CDM is loaded with `LoadLibraryW` and driven exactly like Chromium does
   `dxva2.dll` (Chromium's `cdm_module.cc` sequence).
 * **Instance** — `CreateCdmInstance(version, "com.widevine.alpha", …)` tries
   interface versions 12 → 11 → 10 and picks the highest the CDM accepts.
-* **VMP host verification** — skipped by default (like Kodi's
-  inputstream.adaptive). Calling `VerifyCdmHost_0` from a custom .NET host makes
-  the CDM report `PLATFORM_TAMPERED` (the running exe is not a VMP-signed Chrome
-  binary) and DRMToday answers the license request with HTTP 403 /
-  `x-dt-resp-code 10001`. Set `X1X_ENABLE_VMP=1` to try it anyway.
+* **VMP host verification** — in the plain `WidevineNative` plugin it is skipped
+  by default (like Kodi's inputstream.adaptive). Calling `VerifyCdmHost_0` from
+  a custom .NET host makes the CDM report `PLATFORM_TAMPERED` (the running exe
+  is not a VMP-signed Chrome binary) and DRMToday answers the license request
+  with HTTP 403 / `x-dt-resp-code 10001`. Set `X1X_ENABLE_VMP=1` to try it
+  anyway. The `WidevineForged` plugin instead runs the CDM in a forged VMP
+  environment (mapped chrome.exe image, fake GetHandleVerifier) so host
+  verification succeeds — see `tools/VmpNative/VMP_FINDINGS.md`.
 * **Session flow** — `Initialize(false,false,false)` → wait `OnInitialized` →
   `CreateSessionAndGenerateRequest` (PSSH) → `OnSessionMessage` (challenge) →
   POST to the license server → `UpdateSession` (license, possibly several
@@ -195,10 +210,10 @@ The CDM is loaded with `LoadLibraryW` and driven exactly like Chromium does
   (`/t/<n>/init`, `/t/<n>/<segmentNumber>`) and drops clear-ad periods,
   unrouted AdaptationSets/Representations and `<BaseURL>` elements.
 
-### Managed module (optional, overrides the browser CDM)
+### Writing a CDM plugin
 
-A managed .NET assembly named `widevine.dll` implementing
-`X1XPortal.Abstractions/IWidevineCdm.cs`:
+A CDM plugin is a .NET assembly exporting a public class implementing the
+contract in `X1XPortal.Abstractions/IWidevineCdm.cs`:
 
 ```csharp
 public interface IWidevineCdm : IDisposable
@@ -220,24 +235,35 @@ public interface IWidevineCdm : IDisposable
   the clear bytes.
 * Errors are reported by throwing `WidevineCdmException`.
 
-The module must expose a public class implementing `IWidevineCdm` with a public
-parameterless constructor. Drop the assembly at `plugins\widevine\widevine.dll`
-(or `plugins\widevine.dll`, or next to the exe). `WidevineCdmHost.TryCreate(out
-var error)` loads it dynamically into its own `AssemblyLoadContext` (the
-contract assembly is unified with the host's) and creates a fresh CDM per
-playback session; `WidevineCdmHost.IsAvailable()` tells whether a CDM is
-available. If the module is missing or broken, `TryCreate` returns null with an
-error message and nothing else in the app is affected.
+The class must be public, implement `IWidevineCdm` and have a public
+parameterless constructor. Drop the DLL into `plugins\cdm\` (any file name;
+plugins are tried in file-name order, so a name sorting before the shipped ones
+takes precedence). Optional capabilities:
+
+* **`IWidevineKeyInventory`** — `UsableKeyIds`: KIDs the CDM reported usable
+  after `Update`; MercadoPlay uses it to pick the video track the licence
+  actually covers.
+* **`IWidevineCdmInfo`** — `DisplayName`: shown in the status bar / CDM info
+  dialog.
+
+`WidevineCdmHost.TryCreate(out var error)` loads the plugin into its own
+`AssemblyLoadContext` and creates a fresh CDM per playback session;
+`WidevineCdmHost.IsAvailable()` tells whether any CDM plugin DLL is present in
+`plugins\cdm\`. If no plugin is available or all fail, `TryCreate` returns null
+with an error message and nothing else in the app is affected.
 
 ### Test harness
 
-`tools\CdmTest` exercises the whole path against the installed browser CDM:
-discovery, module init, instance creation, a synthesized Widevine PSSH →
-challenge bytes, and a synthetic decrypt. Run:
+`tools\CdmTest` exercises the whole path against the installed browser CDM and
+the CDM plugin in `plugins\cdm\`: plugin load, module init, instance creation,
+a synthesized Widevine PSSH → challenge bytes, and a synthetic decrypt. Run:
 
 ```
 dotnet run --project tools\CdmTest
 ```
+
+`tools\ForgedCdmTest` drives the forged CDM plugin through the licence server
+and checks `platform_verification_status` (field 10) = 5.
 
 ## Plugin kinds
 
@@ -295,8 +321,9 @@ and playback egress.
 X1XPortalClient/
 ├── Program.cs                  entry point
 ├── AppSettings.cs               %APPDATA% persistence
-├── PlayerLauncher.cs            mpv / VLC launch (per-player options)
+├── PlayerLauncher.cs            mpv / VLC launch (per-player options, proxy transport choice)
 ├── MpvLauncher.cs / VlcLauncher.cs
+├── MpvCapabilities.cs           one-time mpv probe (libcurl backend → native SOCKS5), cached in settings
 ├── Playback/                    per-playback SOCKS5 proxy + WireGuard tunnel
 │   ├── Socks5ProxyServer.cs
 │   ├── PlaybackProxySession.cs
@@ -317,17 +344,20 @@ X1XPortalClient/
 │   ├── ImageLoader.cs / ListCache.cs / SubtitleHttp.cs
 │   └── PlayerLauncher.cs        (see root)
 ├── X1XPortal.Abstractions/      contracts shared by app + plugins
-│   ├── IWidevineCdm.cs           CDM contract (Challenge / Update / Decrypt)
-│   ├── WidevineCdmHost.cs        CDM discovery: managed module + browser native CDM
-│   ├── Widevine/
-│   │   ├── ChromeCdmAbi.cs       managed port of Chromium's CDM ABI (vtables, buffers)
-│   │   └── ChromeWidevineCdm.cs  IWidevineCdm over the native widevinecdm.dll
-│   ├── IContentProvider.cs / ProviderHost.cs   provider plugin architecture
-│   ├── IPortalBackend.cs / PortalHost.cs       portal backend plugin
-│   └── …                        models, session, crypto, cache
-├── X1XPortal.Providers.*/       provider plugins (Portal, MercadoPlay, Flow, …)
+│   ├── IWidevineCdm.cs           CDM contract (+ IWidevineCdmCapabilities: key inventory / display name)
+│   ├── WidevineCdmHost.cs        CDM plugin loader (plugins\cdm\*.dll) + browser CDM discovery helpers
+│   ├── PluginPaths.cs            the three plugin kinds and their folders
+│   ├── IContentProvider.cs / ProviderHost.cs   VOD/LiveTV provider plugin host (plugins\vod\)
+│   ├── ISocks5ListProvider.cs / Socks5Host.cs  SOCKS5 provider plugin host (plugins\socks5\)
+│   ├── IPortalBackend.cs / PortalHost.cs       portal backend plugin (plugins\vod\)
+│   └── …                        models, session, crypto, cache, ProxySupport (SOCKS5 / bridge)
+├── X1XPortal.Providers.*/       VOD/LiveTV provider plugins (Portal, MercadoPlay, Flow, …) → plugins\vod\
+├── X1XPortal.Socks5Providers.*/ SOCKS5 source plugins (Geonode, ProxyScrape, TheSpeedX, VpnLat) → plugins\socks5\
+├── X1XPortal.Cdms.WidevineForged/  CDM plugin: forged VMP host (native x1xwvforge.dll) → plugins\cdm\
+├── X1XPortal.Cdms.WidevineNative/  CDM plugin: Chrome native widevinecdm.dll host → plugins\cdm\
 ├── ThirdParty/TqkLibrary.VpnClient/  vendored WireGuard client
 ├── tools/CdmTest/               console harness: CDM load/init/challenge/decrypt
+├── tools/ForgedCdmTest/         forged-CDM licence field-10 test
 ├── Gfx/flags/                   country flag PNGs — embedded into the exe at build time
 └── native/nsig.dll              QuickJS n-sig solver (YouTube provider)
 ```

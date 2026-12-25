@@ -1,5 +1,10 @@
 # VMP verified-host path — field 10 = 5 (2026-12-25)
 
+> **Status:** this file documents the first verified-host route (trampolines in an
+> injected real chrome.exe). It was later superseded by the *forged in-process*
+> host — `native/x1xwvforge.dll` + the `X1XPortal.Cdms.WidevineForged` CDM
+> plugin — see `VMP_FINDINGS.md` §9.9–9.10 and the README "Widevine CDM".
+
 ## Result
 
 Licence responses now carry `License.platform_verification_status = 5`
@@ -69,8 +74,12 @@ field 8 current_process_file_index.
 
 ## Caveats
 
-- The CDM must run inside a real chrome.exe process (VMP-signed main module).
-  The managed in-process `ChromeWidevineCdm` flow of X1XPortal has not been
-  reworked to use this route; this proves field 10 = 5 is attainable with our
-  own CDM host/session.
-- Experimental; not committed.
+- This document describes the injection-based proof: the CDM ran inside a real
+  chrome.exe process (VMP-signed main module) via `VMPN_CHSTUB=1` trampolines.
+  The app does not use this route.
+- The shipped `X1XPortal.Cdms.WidevineForged` CDM plugin instead forges the VMP
+  host in-process with `native/x1xwvforge.dll` (mapped chrome.exe image, PEB
+  image fields, fake GetHandleVerifier, code-cave trampolines) — committed and
+  integrated; see `VMP_FINDINGS.md` §9.9–9.10.
+- The injection tools here (`vmpin.dll`, `inject.exe`, …) remain experimental
+  investigation tools; the forged host path is the committed one.

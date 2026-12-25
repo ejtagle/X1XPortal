@@ -7,7 +7,7 @@ namespace X1XPortalClient.Abstractions;
 
 /// <summary>
 /// Activates the portal backend (X1XPortal.Providers.Portal plugin) from the
-/// plugins\ directory — the portal is a dynamically loaded provider like the
+/// plugins\vod\ directory — the portal is a dynamically loaded provider like the
 /// content ones, so the app assembly never links it. The plugin type is found
 /// by its IPortalBackend implementation and constructed through reflection
 /// (its constructor takes the servers, session, device, certificate policy,
@@ -23,7 +23,7 @@ public static class PortalHost
         var dir = pluginsDir ?? PluginPaths.Vod;
         var dll = Path.Combine(dir, "X1XPortal.Providers.Portal.dll");
         if (!File.Exists(dll))
-            throw new FileNotFoundException("Portal backend plugin not found — copy X1XPortal.Providers.Portal.dll into plugins\\.", dll);
+            throw new FileNotFoundException("Portal backend plugin not found — copy X1XPortal.Providers.Portal.dll into plugins\\vod\\.", dll);
 
         var ctx = new PortalLoadContext(dll);
         var asm = ctx.LoadFromAssemblyPath(dll);

@@ -12,8 +12,8 @@ namespace X1XPortalClient.Flow;
 /// <summary>
 /// Widevine DASH playback for Flow, modelled on the MercadoPlay DASH stack and
 /// the Kodi inputstream.adaptive flow: parse the PRM content manifest, obtain
-/// content keys through the Widevine CDM (managed module or the browser's
-/// native widevinecdm.dll), decrypt CENC segments on the fly and serve a clear
+/// content keys through the Widevine CDM plugin (plugins\cdm — e.g. the forged
+/// host over the browser's native widevinecdm.dll), decrypt CENC segments on the fly and serve a clear
 /// synthesized manifest on a loopback port for mpv/VLC.
 /// </summary>
 public static class FlowDashCdm
@@ -58,7 +58,7 @@ public static class FlowDashCdm
         ProviderSubtitleOption? subtitle,
         CancellationToken ct)
     {
-        // 1. CDM must be available (managed module or browser native CDM).
+        // 1. A CDM plugin must be available (plugins\cdm).
         if (WidevineCdmHost.TryCreate(out _) is not { } cdm) return null;
 
         try
