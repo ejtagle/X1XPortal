@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using X1XPortalClient.Abstractions;
@@ -30,7 +31,107 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
     }.Select(c => new ProviderRegion(c, CountryNames.Name(c))).ToList();
 
     private ProxyConfig? _proxy;
+    private string? _accessToken;
+    private DateTimeOffset _tokenExpiry;
+    private string _region = "US";
+    private readonly SemaphoreSlim _tokenGate = new(1, 1);
+
+    private const string DisneyClientId = "disney-svod-3d9324fc";
+    private const string DisneyApiKey = "ZGlzbmV5JmFuZHJvaWQmMS4wLjA.bkeb0m230uUhv8qrAXuNu39tbE_mD5EEhM_NAcohjyA";
+    private const string DeviceGraphQlUrl = "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql";
+
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
+
+    // ── Anonymous DSS device token (registerDevice GraphQL, discovered round 15) ──
+
+    private async Task<string?> EnsureAnonymousTokenAsync(CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(_accessToken) && DateTimeOffset.UtcNow < _tokenExpiry) return _accessToken;
+        await _tokenGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!string.IsNullOrEmpty(_accessToken) && DateTimeOffset.UtcNow < _tokenExpiry) return _accessToken;
+            using var http = MakeHttp();
+            var payload = new Dictionary<string, object?>
+            {
+                ["operationName"] = "registerDevice",
+                ["query"] = "mutation registerDevice($registerDevice: RegisterDeviceInput!) { registerDevice(registerDevice: $registerDevice) { __typename } }",
+                ["variables"] = new Dictionary<string, object?>
+                {
+                    ["registerDevice"] = new Dictionary<string, object?>
+                    {
+                        ["applicationRuntime"] = "google",
+                        ["deviceFamily"] = "android",
+                        ["deviceLanguage"] = "en",
+                        ["deviceProfile"] = "handset",
+                        ["devicePlatformId"] = "android",
+                        ["metadata"] = null,
+                        ["attributes"] = new Dictionary<string, object?>
+                        {
+                            ["brand"] = "google", ["manufacturer"] = "Google", ["model"] = "Pixel 7",
+                            ["modelNumber"] = "Pixel 7", ["operatingSystem"] = "Android",
+                            ["operatingSystemVersion"] = "15", ["browserName"] = null,
+                            ["browserVersion"] = null, ["osDeviceIds"] = Array.Empty<object>(),
+                            ["preloadAttributes"] = new Dictionary<string, object?> { ["isPreloaded"] = true },
+                        },
+                    },
+                },
+            };
+            using var req = new HttpRequestMessage(HttpMethod.Post, DeviceGraphQlUrl)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + DisneyApiKey);
+            req.Headers.TryAddWithoutValidation("X-BAMSDK-Client-ID", DisneyClientId);
+            req.Headers.TryAddWithoutValidation("X-BAMSDK-Platform", "android/google/handset");
+            req.Headers.TryAddWithoutValidation("X-BAMSDK-Version", "27.0.0");
+            req.Headers.TryAddWithoutValidation("X-Application-Version", "26.22.0");
+            req.Headers.TryAddWithoutValidation("X-DSS-Edge-Accept", "vnd.dss.edge+json; version=2");
+            req.Headers.TryAddWithoutValidation("User-Agent", "okhttp/4.12.0");
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            if (!doc.RootElement.TryGetProperty("extensions", out var ext) ||
+                !ext.TryGetProperty("sdk", out var sdk)) return null;
+            if (sdk.TryGetProperty("token", out var token) &&
+                token.TryGetProperty("accessToken", out var at) && at.ValueKind == JsonValueKind.String)
+            {
+                var secs = token.TryGetProperty("expiresIn", out var ev) && ev.TryGetInt32(out var s) ? s : 14400;
+                _accessToken = at.GetString();
+                _tokenExpiry = DateTimeOffset.UtcNow.AddSeconds(Math.Max(60, secs - 300));
+            }
+            if (sdk.TryGetProperty("session", out var session) &&
+                session.TryGetProperty("location", out var loc) &&
+                loc.TryGetProperty("countryCode", out var cc) && cc.ValueKind == JsonValueKind.String &&
+                cc.GetString() is { Length: > 0 } region)
+                _region = region;
+            return _accessToken;
+        }
+        catch { return null; }
+        finally { _tokenGate.Release(); }
+    }
+
+    private static string? FirstContent(JsonElement e)
+    {
+        if (e.ValueKind == JsonValueKind.Object)
+        {
+            if (e.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String) return c.GetString();
+            foreach (var p in e.EnumerateObject())
+            {
+                var r = FirstContent(p.Value);
+                if (!string.IsNullOrEmpty(r)) return r;
+            }
+        }
+        else if (e.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in e.EnumerateArray())
+            {
+                var r = FirstContent(item);
+                if (!string.IsNullOrEmpty(r)) return r;
+            }
+        }
+        return null;
+    }
 
     private HttpClient MakeHttp()
     {
@@ -123,14 +224,79 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
         return list;
     }
 
-    /// <summary>The public search page is login-gated (404); filter the homepage
-    /// cards by title as a first approximation until the authenticated GraphQL
-    /// search endpoint is wired up.</summary>
+    /// <summary>Real search via the content service's getSiteSearch endpoint
+    /// (anonymous DSS device token from registerDevice):<br/>
+    /// GET https://disney.content.edge.bamgrid.com/svc/search/DisneySearch/version/5.1/
+    ///     region/{region}/audience/k-false,l-true/maturity/1850/language/en-US/query/{query}
+    /// → data.disneysearch.hits[].hit {contentId, programType, runtimeMillis,
+    ///   text.title.brief.program.default.content, …}. Falls back to the homepage
+    /// card title filter when the API call fails.</summary>
     public async Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(query)) return Array.Empty<ProviderSearchHit>();
+        var q = query.Trim();
+        try
+        {
+            var token = await EnsureAnonymousTokenAsync(ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(token))
+            {
+                using var http = MakeHttp();
+                var url = "https://disney.content.edge.bamgrid.com/svc/search/DisneySearch/version/5.1/region/" +
+                          Uri.EscapeDataString(_region) +
+                          "/audience/k-false,l-true/maturity/1850/language/en-US/query/" +
+                          Uri.EscapeDataString(q);
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+                req.Headers.TryAddWithoutValidation("Accept", "application/json");
+                req.Headers.TryAddWithoutValidation("x-bamsdk-client-id", DisneyClientId);
+                req.Headers.TryAddWithoutValidation("x-bamsdk-platform", "android/google/handset");
+                req.Headers.TryAddWithoutValidation("x-bamsdk-version", "27.0.0");
+                req.Headers.TryAddWithoutValidation("x-application-version", "26.22.0");
+                using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(raw);
+                    var list = new List<ProviderSearchHit>();
+                    if (doc.RootElement.TryGetProperty("data", out var data) &&
+                        data.TryGetProperty("disneysearch", out var ds) &&
+                        ds.TryGetProperty("hits", out var hits) && hits.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in hits.EnumerateArray())
+                        {
+                            if (!item.TryGetProperty("hit", out var hit)) continue;
+                            string? title = null;
+                            if (hit.TryGetProperty("text", out var text) &&
+                                text.TryGetProperty("title", out var titleEl))
+                                title = FirstContent(titleEl);
+                            if (string.IsNullOrEmpty(title) && hit.TryGetProperty("internalTitle", out var it) &&
+                                it.ValueKind == JsonValueKind.String)
+                            {
+                                var s = it.GetString() ?? "";
+                                var dash = s.IndexOf(" - ", StringComparison.Ordinal);
+                                title = dash > 0 ? s[..dash] : s;
+                            }
+                            var id = hit.TryGetProperty("contentId", out var ci) && ci.ValueKind == JsonValueKind.String
+                                ? ci.GetString() : null;
+                            if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(id)) continue;
+                            var kind = hit.TryGetProperty("programType", out var pt) && pt.ValueKind == JsonValueKind.String
+                                ? pt.GetString() : null;
+                            long ms = 0;
+                            if (hit.TryGetProperty("runtimeMillis", out var rm) && rm.TryGetInt64(out var rms)) ms = rms;
+                            list.Add(new ProviderSearchHit(
+                                ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
+                                ItemId: "entity-" + id, Title: title, Subtitle: null,
+                                DurationText: ms > 0 ? TimeSpan.FromMilliseconds(ms).ToString(@"h\:mm") : null,
+                                ExtraText: kind, ThumbnailUrl: null));
+                        }
+                    }
+                    if (list.Count > 0) return list;
+                }
+            }
+        }
+        catch { }
         var all = await GetRecommendedAsync(ct).ConfigureAwait(false);
-        return all.Where(h => h.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        return all.Where(h => h.Title.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     private static JsonElement? FindHero(JsonElement e)

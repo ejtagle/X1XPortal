@@ -529,3 +529,38 @@ From the extracted DSS config (`services.explore` / `services.content`):
   EXPLORE_VERSION `v1.10` (their headers are TV-platform). Their flow logs in
   first (user token), maybe explore search requires a profile/account token
   rather than the anonymous device token (but anonymous token gives 400 not 401).
+
+## Round 16 — Disney+ real search works via content getSiteSearch
+
+* explore search variants with the anonymous device token all 400
+  (`v1.10/search?query=…` plus limit/offset/q/searchTerm/locale/region variants;
+  v1.0 too) — abandoned that route.
+* Tried the DSS **content** search endpoints from the config with the same token:
+  `GET https://disney.content.edge.bamgrid.com/svc/search/DisneySearch/version/5.1/
+       region/{region}/audience/k-false,l-true/maturity/1850/language/en-US/query/{query}`
+  → **200, 89 KB for query=moana** (region from the session location: AR, US also
+  200; the token was minted as an AR session).
+  - `data.disneysearch.hits[].hit` = full media object:
+    `contentId` (uuid, e.g. 42dc2dbf-… = Moana), `programType` ("movie"),
+    `runtimeMillis` (6725000), `text.title.brief.program.default.content` = "Moana",
+    `internalTitle` ("Moana - movie - <id>"), `image` {background, tile, …},
+    `releases[].releaseYear`, `ratings`, `playbackUrls`, `mediaId`, `seriesId`…
+  - 15 hits for moana (Moana, Moana Sing-Along, Moana 2, Moana 2 Sing-Along,
+    Encanto, Frozen, Tangled, …).
+  - The other template `…/svc/search/{partner}/version/5.1/…/queryType/standard/pageSize/20/query/…`
+    returned 200 but an empty popular `data.search` (needs different partner/params).
+* **Implemented in `DisneyPlusProvider`**:
+  - `EnsureAnonymousTokenAsync` = registerDevice GraphQL (apiKey + device block)
+    → `extensions.sdk.token.accessToken` cached, `expiresIn` 14400, region from
+    `extensions.sdk.session.location.countryCode`.
+  - `SearchAsync` → `getSiteSearch` with Bearer token → maps hits to
+    ProviderSearchHit (ItemId = "entity-"+contentId, Title, ExtraText=programType,
+    DurationText from runtimeMillis); falls back to the homepage title filter if
+    the API call fails.
+  - **Live test:** SearchAsync("moana") → 15 hits: Moana | movie | 1:52,
+    Moana 2 | movie | 1:42, Encanto, Frozen… ✔
+* Gotcha: search hit contentId does NOT resolve at
+  `/browse/entity-<contentId>` (404, tried contentId/mediaId/programId) → the
+  homepage entity-UUID space differs. `GetContentAsync` still works only for
+  homepage-feed IDs. Next: find the contentId→browse entity mapping (or build
+  details from the search hit data directly).
