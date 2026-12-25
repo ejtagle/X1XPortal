@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using X1XPortalClient.Abstractions;
 
 namespace X1XPortalClient.PrimeVideo;
@@ -185,16 +186,110 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() : null;
 
-    // ── IContentProvider placeholders (catalog/playback next slices) ──
+    // ── IContentProvider: search via the public primevideo.com search page ──
+    // The page (HTML, server-rendered) has <article data-card-title="…"
+    // data-card-entity-type="TV Show|Movie" data-card-entitlement="…"> blocks
+    // and href="/detail/<titleId>". No account needed.
 
-    public Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
+    private HttpClient MakeWebHttp()
+    {
+        var h = ProxySupport.CreateClient(_proxy, c =>
+            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
+        h.DefaultRequestHeaders.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36");
+        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
+        h.Timeout = TimeSpan.FromSeconds(40);
+        return h;
+    }
+
+    private static string? Attr(string block, string name)
+    {
+        var m = Regex.Match(block, name + "=\"([^\"]*)\"");
+        return m.Success ? WebUtility.HtmlDecode(m.Groups[1].Value) : null;
+    }
+
+    public async Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct)
+    {
+        var list = new List<ProviderSearchHit>();
+        if (string.IsNullOrWhiteSpace(query)) return list;
+        try
+        {
+            using var http = MakeWebHttp();
+            var url = "https://www.primevideo.com/search/ref=atv_nb_sr?phrase=" + Uri.EscapeDataString(query);
+            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return list;
+            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            foreach (Match m in Regex.Matches(html, "<article\\b.*?</article>", RegexOptions.Singleline))
+            {
+                var block = m.Value;
+                var title = Attr(block, "data-card-title");
+                var idm = Regex.Match(block, "href=\"/detail/([^?\"#]+)");
+                if (string.IsNullOrEmpty(title) || !idm.Success) continue;
+                var id = Uri.UnescapeDataString(idm.Groups[1].Value);
+                var type = Attr(block, "data-card-entity-type");
+                var entitlement = Attr(block, "data-card-entitlement");
+                var imgm = Regex.Match(block, "<img[^>]+src=\"([^\"]+)\"");
+                var img = imgm.Success ? WebUtility.HtmlDecode(imgm.Groups[1].Value) : null;
+                var extra = type;
+                if (!string.IsNullOrEmpty(entitlement))
+                    extra = (extra?.Length > 0 ? extra + " · " : "") + entitlement;
+                list.Add(new ProviderSearchHit(
+                    ProviderId: Id,
+                    ProviderName: DisplayName,
+                    Kind: ProviderSearchKind.Vod,
+                    ItemId: id,
+                    Title: title,
+                    Subtitle: null,
+                    DurationText: null,
+                    ExtraText: extra,
+                    ThumbnailUrl: img));
+                if (list.Count >= 40) break;
+            }
+        }
+        catch { }
+        return list;
+    }
 
     public Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
 
-    public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct) =>
-        Task.FromResult<ProviderContentDetails?>(null);
+    /// <summary>Scrape the public detail page (title, meta description, "Released YYYY").
+    /// Playback renditions are not available yet — Qualities stays empty.</summary>
+    public async Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
+    {
+        try
+        {
+            using var http = MakeWebHttp();
+            var url = "https://www.primevideo.com/detail/" + Uri.EscapeDataString(itemId);
+            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var tm = Regex.Match(html, "<title>(.*?)</title>", RegexOptions.Singleline);
+            if (!tm.Success) return null;
+            var title = WebUtility.HtmlDecode(tm.Groups[1].Value).Trim();
+            if (title.StartsWith("Prime Video:", StringComparison.OrdinalIgnoreCase))
+                title = title["Prime Video:".Length..].Trim();
+            var dm = Regex.Match(html, "<meta[^>]+name=\"description\"[^>]+content=\"([^\"]*)\"");
+            var desc = dm.Success ? WebUtility.HtmlDecode(dm.Groups[1].Value) : null;
+            var ym = Regex.Match(html, "aria-label=\"Released (\\d{4})\"");
+            long length = 0;
+            if (ym.Success && int.TryParse(ym.Groups[1].Value, out var yr))
+            {
+                // Only the year is available on the public page; LengthSeconds stays 0.
+            }
+            return new ProviderContentDetails(
+                Title: title,
+                Author: null,
+                LengthSeconds: length,
+                IsLive: false,
+                Description: desc,
+                Qualities: Array.Empty<ProviderQualityOption>(),
+                Audios: Array.Empty<ProviderAudioOption>(),
+                Subtitles: Array.Empty<ProviderSubtitleOption>(),
+                SkipSegments: Array.Empty<ProviderSkipSegment>());
+        }
+        catch { return null; }
+    }
 
     public Task<ProviderPlaybackSession?> StartPlaybackAsync(
         string itemId, ProviderQualityOption quality, ProviderAudioOption? audio,

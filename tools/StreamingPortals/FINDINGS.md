@@ -330,3 +330,29 @@ payload, then find how the TV polls that login (DSS EventEdge
   (endpoints known from the Unshackle AMZN config: details getDetailPage /
   getDetailWidgets, GetVodPlaybackResources, GetWidevineLicense/GetPlayReadyLicense,
   atv-ps*.primevideo.com host, etc.).
+
+## Round 8 — Prime Video public catalog search + details (no login needed)
+
+* `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=<q>` (Chrome UA +
+  `Accept-Language: en-US,en;q=0.9`) returns server-rendered HTML (~1.3 MB for
+  "reacher", HTTP 200, no cookies). Cards:
+  `<article data-card-title="Reacher" data-card-entity-type="TV Show"
+   data-card-entitlement="Unentitled" …>` with `href="/detail/<titleId>"` and
+  an `<img src="https://m.media-amazon.com/images/S/pv-target-images/…">`.
+  → implemented `PrimeVideoProvider.SearchAsync` (scrapes up to 40 cards),
+  **live-tested**: "reacher" → 40 hits with IDs (0K16R3PLUFGC2JUE457C26O4OD = Reacher),
+  titles, type (TV Show/Movie) and poster.
+* Detail page `https://www.primevideo.com/detail/<titleId>` (HTTP 200, ~830 KB):
+  `<title>Prime Video: Reacher - Season 4</title>` (strip `Prime Video:`),
+  `<meta name="description" content="…">`, badges `aria-label="Released 2026"`
+  / `"4 seasons"`, JSON fields `parentTitle`, `releaseYear`, `seasonNumber`,
+  `runtime`, `studios`, `subtitles`.
+  → implemented `GetContentAsync` (Title + Description; `Qualities` empty, so
+  playback isn’t offered yet). Live test: title "Reacher - Season 4", desc OK.
+* `https://www.primevideo.com/` homepage returned 280 KB without any `/detail/…`
+  links → `GetRecommendedAsync` still empty.
+* Playback next: Unshackle AMZN shows the flow:
+  `POST https://atv-ps(.eu/.fe).primevideo.com/playback/prs/GetVodPlaybackResources`
+  with the device bearer token (from QR), then license endpoints
+  `/playback/drm-vod/GetWidevineLicense|GetPlayReadyLicense`, plus details APIs
+  `/gp/video/api/getDetailPage` / `getDetailWidgets`, `/acm/GetConfiguration/WebClient`.
