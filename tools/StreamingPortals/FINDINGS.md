@@ -213,3 +213,58 @@ So the actual TV login URL is the `str` passed into `fbk.a` / `fbk.b` by the
 string constants containing `/begin`, `/link`, `tv`, etc.) to get the full QR
 payload, then find how the TV polls that login (DSS EventEdge
 `urn:dss:event:offDeviceLogin:*`).
+
+## Round 6 — QR call-site check + Netflix runtime attempt
+
+* `fbk.a` is called only from `defpackage.a21` (plus r99). `a21` builds the QR URL
+  from `fud.e` / `fud.f`, appends query `licensePlateCode=<this.m>`, then
+  `getQrCodeUrl(...400,png)` → renders into a `t79(jf9("QR Code",...))` image.
+  This is the **license-plate** flow (promo/signup plate), not the TV account
+  login. `r99` is the license-plate flow too.
+* `offDeviceLogin` events (`urn:dss:event:offDeviceLogin:refresh:v2` →
+  `OffdeviceTokenRefreshMessageV2 {refreshToken, actionGrant,
+  offDeviceRedemptionFlow, offerId}`) live under the DSS "off-device
+  redemption/upsell" support, not a TV QR sign-in (processor classes mention
+  "Ignoring … for upsell type / activation type"). The TV sign-in path in this
+  APK is the MyDisney e-mail/password form. There is **no TV QR sign-in** evident
+  in this Disney+ build (only a generic `qr_code` string: "Scan QR code for").
+  → QR login for Disney+ would need another product flow; flag this for design.
+* **Netflix runtime**: installed `com.netflix.ninja` (APK installs fine on WSA)
+  and launched `com.netflix.ninja/.MainActivity`. It shows a blocking dialog:
+  *"Esta app no es compatible con la versión más reciente de Android. Revisa si
+  hay actualizaciones o comunícate con el desarrollador."* (incompatible with
+  Android 15; app version 12.1.6 target sdk 34). The sign-in UI could not be
+  reached on WSA Android 15.
+  → Options for next rounds: older Android TV emulator image (Android 12/13
+  x86_64 with Google TV), patch/compat flags, or static analysis of the APK
+  (login code is heavily obfuscated; there is an embedded Amazon Identity Auth
+  SDK as noise).
+
+## Round 6 (continued) — Prime Video QR login reached on WSA
+
+* Extracted the APKM to all 28 split APKs and installed with
+  `adb install-multiple -r -d …` → Success.
+  Package `com.amazon.amazonvideo.livingroom`; launcher activity
+  `com.amazon.ignition.IgnitionActivity`.
+  **Must use category `android.intent.category.LEANBACK_LAUNCHER`**
+  (`monkey -p com.amazon.amazonvideo.livingroom -c android.intent.category.LEANBACK_LAUNCHER 1`);
+  normal LAUNCHER returns "No activities found to run".
+* First launch: Amazon splash + Spanish "Todos tus favoritos, todo en un mismo
+  lugar" screen with a big "Identificarse" button. Touch tap didn't work
+  (TV app ignores it); `input keyevent KEYCODE_DPAD_CENTER` worked.
+* **Sign-in screen (QR!)**: "Dos formas de iniciar sesión":
+  - left: "Escanear código QR — Usa la aplicación de cámara o lector de códigos QR"
+  - right: "En la Web · 1. Ve a PrimeVideo.com/mytv desde el dispositivo móvil" +
+    large code **EBE7VT** (sample) and "Después de conectarte, esta página se
+    actualiza automáticamente."
+* Decoded the on-screen QR with OpenCV from the screenshot:
+  **`https://app.primevideo.com/mytv?r=web&code=EBE7VT`**
+  (the code rotates per session).
+* `adb shell dns` etc works; logcat does NOT log the code (we searched).
+  There is a `DOWNLOADER CouldntResolveHost … ab8mt4dd97et.api.amazonvideo.com`
+  line (some analytics endpoint).
+* Next: capture the underlying API requests for (a) code creation / polling and
+  (b) the authenticated catalog API. Options: mitmproxy/system CA with
+  `adb root` + `settings put global http_proxy`, or inspect app prefs at
+  `/data/data/com.amazon.amazonvideo.livingroom` (rooted) for the code state;
+  then statically map the obfuscated classes to the observed endpoints.
