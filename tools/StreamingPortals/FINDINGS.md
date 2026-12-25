@@ -862,3 +862,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * → the search hit id can't be converted to the public entity UUID with what
   we have (looks like the web entity id comes from a different namespace /
   explore). Keep the search-hit cache fallback for details.
+
+## Round 33 — plugin discovery verified (ProviderHost / Socks5Host)
+
+* Ran `ProviderHost.Discover("bin/Release/net8.0-windows/plugins/vod")`:
+  canelatv, cinear, **disneyplus**, flow, mercadoplay, **netflix**, plex,
+  plutotv, **primevideo (qr=True)**, youtube — all three new providers load and
+  expose IContentProvider (PrimeVideo lists IQrLoginProvider).
+* `Socks5Host.Discover("…/plugins/socks5")` → geonode, **socks5-protonvpn
+  (auth=True qr=True)**, proxyscrape, thespeedx, vpnlat.
+* Confirms the csproj VodPlugin / Socks5Plugin copies land in `plugins\vod` /
+  `plugins\socks5` and the reflection plugin hosts activate the new plugins.
