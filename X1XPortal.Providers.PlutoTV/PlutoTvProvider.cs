@@ -10,14 +10,18 @@ namespace X1XPortalClient.PlutoTV;
 /// authenticated stitched HLS URL (no loopback needed — Pluto streams are
 /// plain HLS).
 /// </summary>
-public sealed class PlutoTvProvider : IPlayableContentProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider
+public sealed class PlutoTvProvider : IPlayableContentProvider, IRecommendedContentProvider, IRegionalProvider, IProxyConfigurableProvider, IAuthConfigurableProvider, IQrLoginProvider
 {
     private PlutoTvClient _client;
+    private ProxyConfig? _proxy;
+    private PlutoQrLogin? _qr;
+    private string? _userToken;
 
     public PlutoTvProvider() : this(null) { }
 
     public PlutoTvProvider(ProxyConfig? proxy)
     {
+        _proxy = proxy;
         _client = new PlutoTvClient(proxy);
     }
 
@@ -28,9 +32,42 @@ public sealed class PlutoTvProvider : IPlayableContentProvider, IRecommendedCont
 
     public void SetProxy(ProxyConfig? proxy)
     {
+        _proxy = proxy;
         _client.Dispose();
         _client = new PlutoTvClient(proxy);
     }
+
+    // ── Pluto TV account: activation-code QR login (as in the Android TV app) ──
+
+    public ProviderAuthKind AuthKinds => ProviderAuthKind.Token;
+    public string? AuthHint => "Pluto TV account — sign in by scanning the QR code with the Paramount+/Pluto TV app on your phone (or entering the activation code).";
+
+    public Task<bool> ConfigureAsync(ProviderCredentials credentials, CancellationToken ct)
+    {
+        _userToken = string.IsNullOrWhiteSpace(credentials.Token) ? null : credentials.Token;
+        return Task.FromResult(true);
+    }
+
+    public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
+    {
+        try
+        {
+            _qr?.Dispose();
+            _qr = new PlutoQrLogin(_proxy);
+            var info = await _qr.StartAsync(ct).ConfigureAwait(false);
+            if (info is null) return null;
+            return new QrLoginStart(
+                LoginId: "plutotv-activation",
+                Payload: info.Payload,
+                ExpiresAt: DateTimeOffset.UtcNow.AddSeconds(info.ExpiresSeconds),
+                Instructions: "Scan this QR code with your phone (Paramount+/Pluto TV app), or open the activation URL and enter the code.",
+                DisplayCode: info.ActivationCode);
+        }
+        catch { return null; }
+    }
+
+    public Task<QrLoginResult> PollQrLoginAsync(string loginId, CancellationToken ct) =>
+        _qr is null ? Task.FromResult(QrLoginResult.Failed("QR login not started")) : _qr.PollAsync(ct);
 
     public async Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct)
     {
