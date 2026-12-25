@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text.RegularExpressions;
 using X1XPortalClient.Abstractions;
 
 namespace X1XPortalClient.Netflix;
@@ -32,11 +34,58 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
     private ProxyConfig? _proxy;
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
 
-    public Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
+    private HttpClient MakeHttp()
+    {
+        var h = ProxySupport.CreateClient(_proxy, c =>
+            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
+        h.DefaultRequestHeaders.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36");
+        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
+        h.Timeout = TimeSpan.FromSeconds(40);
+        return h;
+    }
 
-    public Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct) =>
-        Task.FromResult<IReadOnlyList<ProviderSearchHit>>(Array.Empty<ProviderSearchHit>());
+    /// <summary>No public Netflix search API: filter the Tudum Top-10 feed by title
+    /// for now (placeholder until an authenticated MSL search exists).</summary>
+    public async Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return Array.Empty<ProviderSearchHit>();
+        var all = await GetRecommendedAsync(ct).ConfigureAwait(false);
+        return all.Where(h => h.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>Public Netflix Tudum Top-10 page (no login): each card has
+    /// &lt;use href="#top10-num-NN"&gt; (rank) followed by an img whose alt is the
+    /// title. Gives a minimal public "what's hot" feed; no Netflix title ids are
+    /// exposed there (ItemId is synthetic: tudum-top10-N).</summary>
+    public async Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct)
+    {
+        var list = new List<ProviderSearchHit>();
+        try
+        {
+            using var http = MakeHttp();
+            using var resp = await http.GetAsync("https://www.netflix.com/tudum/top10", ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return list;
+            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in Regex.Matches(html, "#top10-num-(\\d+)"))
+            {
+                var start = m.Index;
+                var slice = html.Substring(start, Math.Min(4000, html.Length - start));
+                var am = Regex.Match(slice, "alt=\"([^\"]+)\"");
+                if (!am.Success) continue;
+                var title = WebUtility.HtmlDecode(am.Groups[1].Value);
+                if (title.Length == 0 || !seen.Add(title)) continue;
+                var rank = m.Groups[1].Value;
+                list.Add(new ProviderSearchHit(
+                    ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
+                    ItemId: "tudum-top10-" + rank, Title: title, Subtitle: null,
+                    DurationText: null, ExtraText: "Top 10 · #" + rank, ThumbnailUrl: null));
+            }
+        }
+        catch { }
+        return list;
+    }
 
     public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct) =>
         Task.FromResult<ProviderContentDetails?>(null);

@@ -970,3 +970,18 @@ From the extracted DSS config (`services.explore` / `services.content`):
   + settings.json + seed-pool files) recursively for `*.wvd`, `*.pem`, `*.der` → none.
 * `%LOCALAPPDATA%` has no X1XPortal directory. So still no `.wvd` available for
   the Netflix Widevine MSL handshake.
+
+## Round 41 — Netflix public Tudum Top-10 feed (no login)
+
+* `https://www.netflix.com/tudum/top10` → 200, 786 KB, no `__NEXT_DATA__`;
+  `window.netflix.reactContext` (JS JSON with `\x20` escapes) exists but has no
+  title data. Title list is rendered in the DOM: each card has
+  `<use href="#top10-num-NN">` and a nearby `<img alt="<title>">`
+  (10 top-10 cards for the default movies list).
+* Live titles (2026-12-25): Bad Day, Give Me Some Sugah, Dr. Seuss' The Grinch,
+  A Deadly Affair: The Pamela Smart Story, Ray Gunn, Another Disaster Holiday,
+  In a Holidaze, Steps, Gifted, Guarding Stars.
+* Implemented `NetflixProvider.GetRecommendedAsync`: scrapes Tudum → 10 hits
+  (`ItemId: tudum-top10-N`, `ExtraText: Top 10 · #NN`); **SearchAsync** is now a
+  title filter over that feed (placeholder).
+  No Netflix title ids / details / playback from the page yet.
