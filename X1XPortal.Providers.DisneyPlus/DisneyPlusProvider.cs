@@ -135,16 +135,8 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
         return null;
     }
 
-    private HttpClient MakeHttp()
-    {
-        var h = ProxySupport.CreateClient(_proxy, c =>
-            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
-        h.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36");
-        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
-        h.Timeout = TimeSpan.FromSeconds(40);
-        return h;
-    }
+    private HttpClient MakeHttp() =>
+        PortalHttp.CreateClient(_proxy, PortalHttp.ChromeUserAgent, "en-US,en;q=0.9");
 
     private void CollectCards(JsonElement e, List<ProviderSearchHit> list, HashSet<string> seen, int limit)
     {

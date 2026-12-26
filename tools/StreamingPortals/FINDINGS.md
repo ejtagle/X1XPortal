@@ -1194,3 +1194,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
   field, so the hardcoded 10-minute `ExpiresAt` stands. This is the first
   live end-to-end QR verification (approval + refresh/logicals/certificate
   still need a Proton account).
+
+## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
+
+* Prime Video's public Live TV surfaces are all 404 (no public channel
+  listing), so LiveTV stays authenticated-only. Instead, deduplicated the
+  HttpClient boilerplate every provider repeated: new
+  `X1XPortal.Abstractions/PortalHttp.cs` wraps `ProxySupport.CreateClient`
+  with automatic decompression, User-Agent, Accept-Language and timeout.
+  Disney+, Prime (device + web), Netflix and ProtonVPN `MakeHttp` now
+  delegate to it. Build is warning-free; Disney/Prime/Netflix live harnesses
+  and Proton QR all still pass after the refactor.

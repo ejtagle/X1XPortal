@@ -479,7 +479,6 @@ internal sealed class PrimeTencInfo
 /// decrypts CENC segments on the fly. Raw TcpListener (no URL-ACL needed).</summary>
 internal sealed class PrimeDashLoopbackServer : IAsyncDisposable
 {
-    private readonly Func<string, CancellationToken, Task<byte[]>> _download;
     private readonly PrimeDashCdm.Resolved _resolved;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();

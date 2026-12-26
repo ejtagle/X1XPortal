@@ -52,16 +52,10 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
 
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
 
-    private HttpClient MakeHttp()
-    {
-        var h = ProxySupport.CreateClient(_proxy, c =>
-            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
+    private HttpClient MakeHttp() =>
         // The Unshackle AMZN device profile (Android TV "AIV" app on Android 9).
-        h.DefaultRequestHeaders.UserAgent.ParseAdd("Dalvik/2.1.0 (Linux; U; Android 9; WV_ELPTK514KT22_541264 Build/PPR1.180610.011)");
-        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US");
-        h.Timeout = TimeSpan.FromSeconds(40);
-        return h;
-    }
+        PortalHttp.CreateClient(_proxy,
+            "Dalvik/2.1.0 (Linux; U; Android 9; WV_ELPTK514KT22_541264 Build/PPR1.180610.011)", "en-US");
 
     /// <summary>The "registration_data" device block the Android TV app sends
     /// with the code-pair request (fields from the Unshackle AMZN reference).</summary>
@@ -290,16 +284,8 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
     // data-card-entity-type="TV Show|Movie" data-card-entitlement="…"> blocks
     // and href="/detail/<titleId>". No account needed.
 
-    private HttpClient MakeWebHttp()
-    {
-        var h = ProxySupport.CreateClient(_proxy, c =>
-            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
-        h.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36");
-        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
-        h.Timeout = TimeSpan.FromSeconds(40);
-        return h;
-    }
+    private HttpClient MakeWebHttp() =>
+        PortalHttp.CreateClient(_proxy, PortalHttp.ChromeUserAgent, "en-US,en;q=0.9");
 
     private static string? Attr(string block, string name)
     {

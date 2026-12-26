@@ -209,17 +209,14 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
 
     // ── IQrLoginProvider ──
 
-    private HttpClient MakeHttp()
-    {
-        var h = ProxySupport.CreateClient(_proxy, c =>
-            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
-        h.DefaultRequestHeaders.UserAgent.ParseAdd($"ProtonVPN/{AppVersion} (Android 13; Google Pixel 7)");
-        h.DefaultRequestHeaders.TryAddWithoutValidation("x-pm-appversion", AppVersionHeader);
-        h.DefaultRequestHeaders.TryAddWithoutValidation("x-pm-apiversion", "4");
-        h.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-        h.Timeout = TimeSpan.FromSeconds(30);
-        return h;
-    }
+    private HttpClient MakeHttp() =>
+        PortalHttp.CreateClient(_proxy, $"ProtonVPN/{AppVersion} (Android 13; Google Pixel 7)",
+            null, 30, h =>
+            {
+                h.DefaultRequestHeaders.TryAddWithoutValidation("x-pm-appversion", AppVersionHeader);
+                h.DefaultRequestHeaders.TryAddWithoutValidation("x-pm-apiversion", "4");
+                h.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            });
 
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String

@@ -79,16 +79,8 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
         return lookup;
     }
 
-    private HttpClient MakeHttp()
-    {
-        var h = ProxySupport.CreateClient(_proxy, c =>
-            c.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli);
-        h.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36");
-        h.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
-        h.Timeout = TimeSpan.FromSeconds(40);
-        return h;
-    }
+    private HttpClient MakeHttp() =>
+        PortalHttp.CreateClient(_proxy, PortalHttp.ChromeUserAgent, "en-US,en;q=0.9");
 
     /// <summary>No public Netflix search API: filter the Tudum Top-10 feed by title
     /// for now (placeholder until an authenticated MSL search exists).</summary>
