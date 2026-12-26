@@ -1041,3 +1041,26 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Tool kept as diagnostics: `tools/WvdExtract/Program.cs` (flow + early/late
   scans + full-memory dumps) and Python helpers (`parse_all.py`,
   `scan_1024.py`, `find_modulus_oracle*.py`, `inspect_cdmstorage.py`).
+
+## Round 45 — Disney+ search resilience + series/episode enrichment
+
+* Fetched the DSS SDK `prod.json` config (v7.0, clientId `disney-svod-3d9324fc`,
+  SDK 27.0.0): the `content` service exposes `svc/content/{Resource}/version/{v}/…`
+  (DmcVideo, DmcSeries, DmcVideoBundle, DmcSeasons, Airing, LiveEpisodes,
+  Page, …). **Anonymously they 404** (all regions/auth variants, v5.1 and v6.0);
+  `Page` returns `{"data":{}}` — Dmc* details appear profile-gated.
+* `getSiteSearch` 504s on the first attempt almost every time (observed 3/3
+  probe runs; C# debug showed 504, 504, 200). `SearchAsync` now retries up to
+  3 attempts with 1s/2s backoff before the homepage-filter fallback.
+* Search-hit mapping enriched: `type` (`DmcSeries` → "Series"), `episodeNumber`/
+  `seasonSequenceNumber` (+ `seriesId`) → "S# E#", `seasonsMinYear`–`seasonsMaxYear`
+  ranges, `mediaMetadata.format` (UHD/HD). Hit detail cache widened to
+  `HitMeta(Title, RuntimeMs, Format, Year, Rating, KindLabel)`.
+  ⚠️ `JsonElement.TryGetInt32` **throws** on JSON `null` (hits carry
+  `seasonsMinYear: null` etc.) — new numeric reads are guarded by
+  `ValueKind == Number` (this was the first regression caught by the harness).
+* Live verification via new `tools/DisneyTest` harness: `SearchAsync("moana")`
+  → 15 hits with format ("movie · 2016 · PG · UHD"); `SearchAsync("Loki")` →
+  16 hits incl. "Series · 2021 · TV-14", "short-form · … · HD". `GetContentAsync`
+  serves cached details. No synopsis in hits (text = title only); "ESPN"
+  search returns VOD only — no anonymous live channel/EPG exposure.

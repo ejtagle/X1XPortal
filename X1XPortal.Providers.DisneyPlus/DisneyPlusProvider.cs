@@ -35,7 +35,8 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
     private DateTimeOffset _tokenExpiry;
     private string _region = "US";
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
-    private readonly Dictionary<string, (string Title, long RuntimeMs)> _searchHits = new(StringComparer.Ordinal);
+    private sealed record HitMeta(string Title, long RuntimeMs, string? Format, int? Year, string? Rating, string? KindLabel);
+    private readonly Dictionary<string, HitMeta> _searchHits = new(StringComparer.Ordinal);
 
     private const string DisneyClientId = "disney-svod-3d9324fc";
     private const string DisneyApiKey = "ZGlzbmV5JmFuZHJvaWQmMS4wLjA.bkeb0m230uUhv8qrAXuNu39tbE_mD5EEhM_NAcohjyA";
@@ -246,17 +247,32 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                           Uri.EscapeDataString(_region) +
                           "/audience/k-false,l-true/maturity/1850/language/en-US/query/" +
                           Uri.EscapeDataString(q);
-                using var req = new HttpRequestMessage(HttpMethod.Get, url);
-                req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
-                req.Headers.TryAddWithoutValidation("Accept", "application/json");
-                req.Headers.TryAddWithoutValidation("x-bamsdk-client-id", DisneyClientId);
-                req.Headers.TryAddWithoutValidation("x-bamsdk-platform", "android/google/handset");
-                req.Headers.TryAddWithoutValidation("x-bamsdk-version", "27.0.0");
-                req.Headers.TryAddWithoutValidation("x-application-version", "26.22.0");
-                using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
-                if (resp.IsSuccessStatusCode)
+                // getSiteSearch 504s on the first attempt almost every time
+                // (observed 3/3 probe runs); retry with backoff before falling
+                // back to the homepage title filter.
+                string? raw = null;
+                for (var attempt = 0; attempt < 3 && raw is null; attempt++)
                 {
-                    var raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+                        req.Headers.TryAddWithoutValidation("Accept", "application/json");
+                        req.Headers.TryAddWithoutValidation("x-bamsdk-client-id", DisneyClientId);
+                        req.Headers.TryAddWithoutValidation("x-bamsdk-platform", "android/google/handset");
+                        req.Headers.TryAddWithoutValidation("x-bamsdk-version", "27.0.0");
+                        req.Headers.TryAddWithoutValidation("x-application-version", "26.22.0");
+                        using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+                        if (resp.IsSuccessStatusCode)
+                            raw = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch { }
+                    if (raw is null && attempt < 2)
+                        await Task.Delay(TimeSpan.FromSeconds(1 + attempt), ct).ConfigureAwait(false);
+                }
+                if (raw is not null)
+                {
                     using var doc = JsonDocument.Parse(raw);
                     var list = new List<ProviderSearchHit>();
                     if (doc.RootElement.TryGetProperty("data", out var data) &&
@@ -282,28 +298,50 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                             if (string.IsNullOrEmpty(title) || string.IsNullOrEmpty(id)) continue;
                             var kind = hit.TryGetProperty("programType", out var pt) && pt.ValueKind == JsonValueKind.String
                                 ? pt.GetString() : null;
+                            var type = hit.TryGetProperty("type", out var ty) && ty.ValueKind == JsonValueKind.String
+                                ? ty.GetString() : null;
                             long ms = 0;
                             if (hit.TryGetProperty("runtimeMillis", out var rm) && rm.TryGetInt64(out var rms)) ms = rms;
-                            string? year = null, rating = null;
+                            int? year = null;
                             if (hit.TryGetProperty("releases", out var rel) && rel.ValueKind == JsonValueKind.Array)
                             {
                                 foreach (var r in rel.EnumerateArray())
                                 {
                                     if (r.TryGetProperty("releaseYear", out var ry) && ry.TryGetInt32(out var y) && y > 1900)
                                     {
-                                        year = y.ToString();
+                                        year = y;
                                         break;
                                     }
                                 }
                             }
+                            string? rating = null;
                             if (hit.TryGetProperty("ratings", out var rats) && rats.ValueKind == JsonValueKind.Array &&
                                 rats.GetArrayLength() > 0 && rats[0].TryGetProperty("value", out var rv) &&
                                 rv.ValueKind == JsonValueKind.String)
                                 rating = rv.GetString();
-                            var extra = kind ?? "";
-                            if (year != null) extra = extra.Length > 0 ? extra + " · " + year : year;
-                            if (!string.IsNullOrEmpty(rating)) extra = extra.Length > 0 ? extra + " · " + rating : rating;
-                            if (extra.Length == 0) extra = kind ?? "";
+                            string? format = null;
+                            if (hit.TryGetProperty("mediaMetadata", out var mm) &&
+                                mm.TryGetProperty("format", out var fm) && fm.ValueKind == JsonValueKind.String)
+                                format = fm.GetString();
+                            int? minYear = hit.TryGetProperty("seasonsMinYear", out var mn) && mn.ValueKind == JsonValueKind.Number && mn.TryGetInt32(out var mny) ? mny : null;
+                            int? maxYear = hit.TryGetProperty("seasonsMaxYear", out var mx) && mx.ValueKind == JsonValueKind.Number && mx.TryGetInt32(out var mxy) ? mxy : null;
+                            int episode = hit.TryGetProperty("episodeNumber", out var en) && en.ValueKind == JsonValueKind.Number && en.TryGetInt32(out var ep) ? ep : 0;
+                            int season = hit.TryGetProperty("seasonSequenceNumber", out var sn) && sn.ValueKind == JsonValueKind.Number && sn.TryGetInt32(out var se) ? se : 0;
+                            var hasSeriesId = hit.TryGetProperty("seriesId", out var sid) &&
+                                              sid.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(sid.GetString());
+                            // "movie"/"short-form" from programType; series entries
+                            // have programType=null and type=DmcSeries.
+                            var kindLabel = kind ?? (type == "DmcSeries" ? "Series" : null);
+                            var parts = new List<string>();
+                            if (!string.IsNullOrEmpty(kindLabel)) parts.Add(kindLabel);
+                            if (hasSeriesId && episode > 0)
+                                parts.Add(season > 0 ? $"S{season} E{episode}" : $"E{episode}");
+                            if (minYear is not null && maxYear is not null && minYear != maxYear)
+                                parts.Add($"{minYear}–{maxYear}");
+                            else if (year is not null) parts.Add(year.Value.ToString());
+                            if (!string.IsNullOrEmpty(rating)) parts.Add(rating);
+                            if (!string.IsNullOrEmpty(format)) parts.Add(format);
+                            var extra = parts.Count > 0 ? string.Join(" · ", parts) : (kindLabel ?? "");
                             string? poster = null;
                             if (hit.TryGetProperty("image", out var img) &&
                                 img.TryGetProperty("tile", out var tile) && tile.ValueKind == JsonValueKind.Object)
@@ -325,7 +363,8 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                                 ItemId: "entity-" + id, Title: title, Subtitle: null,
                                 DurationText: ms > 0 ? TimeSpan.FromMilliseconds(ms).ToString(@"h\:mm") : null,
                                 ExtraText: extra, ThumbnailUrl: poster));
-                            lock (_searchHits) _searchHits["entity-" + id] = (title, ms);
+                            lock (_searchHits) _searchHits["entity-" + id] =
+                                new HitMeta(title, ms, format, year, rating, kindLabel);
                         }
                     }
                     if (list.Count > 0) return list;
