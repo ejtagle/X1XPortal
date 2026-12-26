@@ -1207,6 +1207,22 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * STATUS.md rewritten to reflect rounds 44–57 (Prime DASH-CDM proxy, Disney
   feed/search enrichment, Netflix real ids, Proton QR live start).
 
+## Round 58 — FileIO-backed forged host: exercised, key still not persisted
+
+* Implemented a file-backed `cdm::FileIO` (Open/Read/Write/Close + FileIOClient
+  callbacks, same ABI/layout as the managed `CdmFileIoImpl`) in
+  `native/x1xwvforge.cpp`, base dir `%TEMP%\wvd_storage\`, plus a fixed
+  16-byte `SetStorageId`. Root cause of the earlier non-use: the host called
+  `Initialize(allowDistinctiveIdentifier, allowPersistentState, useHwSecureCodecs)`
+  with `(false, false, false)` — persistent state must be `true`.
+* With persistent state on, the CDM calls `CreateFileIO` at session creation,
+  `Open/Read("common")` (missing → empty), `RequestStorageId`, `Close` — but
+  **never Writes** in a Temporary/streaming flow (fresh identity is kept in
+  memory only). `X1XWV_SESSION_TYPE=1` (PersistentLicense) is rejected by the
+  CDM for the tears PSSH (exception 1, systemCode 45). The FileIO hook is
+  correct and exercised; the `.wvd` extraction avenue via persisted device
+  state is closed for this CDM/flow.
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel

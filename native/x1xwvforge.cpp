@@ -168,9 +168,116 @@ static void DoQueryOutputProtection() {
 static void H_EnableOutputProtection(Host*, uint32_t) { DoQueryOutputProtection(); }
 static void H_QueryOutputProtectionStatus(Host*) { DoQueryOutputProtection(); }
 static void H_OnDeferredInitializationDone(Host*, uint32_t, uint32_t) {}
-static void* H_CreateFileIO(Host*, void*) { return nullptr; }
+// ---------- FileIO (file-backed, base dir = %TEMP%\wvd_storage\) ----------
+// Object layout (64 bytes, same as the managed CdmFileIoImpl):
+//   [0] vptr -> [Open, Read, Write, Close]
+//   [8] FileIOClient*  [16] basePath (UTF-16)  [24] filePath (UTF-16)
+//   [32] opened (int32)  [40] HANDLE  [48] data buffer  [56] data size
+// FileIOClient vtable: [0] OnOpenComplete, [1] OnReadComplete, [2] OnWriteComplete.
+// Statuses: kSuccess=0, kInUse=1, kError=2.
+struct FileIoObj {
+    void** vtbl;
+    void* client;
+    wchar_t* basePath;
+    wchar_t* filePath;
+    int32_t opened;
+    HANDLE handle;
+    uint8_t* data;
+    int32_t dataSize;
+};
+static void FI_OnOpenComplete(void* client, uint32_t status) {
+    auto fn = (void (*)(void*, uint32_t))(*(void***)client)[0];
+    fn(client, status);
+}
+static void FI_OnReadComplete(void* client, uint32_t status, const uint8_t* data, uint32_t size) {
+    auto fn = (void (*)(void*, uint32_t, const uint8_t*, uint32_t))(*(void***)client)[1];
+    fn(client, status, data, size);
+}
+static void FI_OnWriteComplete(void* client, uint32_t status) {
+    auto fn = (void (*)(void*, uint32_t))(*(void***)client)[2];
+    fn(client, status);
+}
+static std::wstring FI_BasePath() {
+    wchar_t lp[MAX_PATH]; GetTempPathW(MAX_PATH, lp);
+    std::wstring dir = lp; if (dir.empty() || dir.back() != L'\\') dir += L'\\';
+    dir += L"wvd_storage\\";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+static void FI_Open(FileIoObj* self, const char* name, uint32_t nameSize) {
+    if (self->opened) { LF("[fileio] Open already-opened -> kInUse\n"); FI_OnOpenComplete(self->client, 1); return; }
+    std::string n(name ? name : "", nameSize);
+    std::wstring full = std::wstring(self->basePath) + std::wstring(n.begin(), n.end());
+    self->filePath = _wcsdup(full.c_str());
+    self->opened = 1;
+    LF("[fileio] Open %ls\n", full.c_str());
+    FI_OnOpenComplete(self->client, 0);
+}
+static void FI_Read(FileIoObj* self) {
+    if (!self->filePath) { FI_OnReadComplete(self->client, 2, nullptr, 0); return; }
+    HANDLE h = CreateFileW(self->filePath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                          OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        LF("[fileio] Read %ls -> missing (kSuccess, empty)\n", self->filePath);
+        FI_OnReadComplete(self->client, 0, nullptr, 0);
+        return;
+    }
+    DWORD hi = 0; DWORD size = GetFileSize(h, &hi);
+    if (hi != 0 || size == 0) { CloseHandle(h); FI_OnReadComplete(self->client, 0, nullptr, 0); return; }
+    uint8_t* buf = (uint8_t*)malloc(size ? size : 1);
+    DWORD read = 0;
+    if (!ReadFile(h, buf, size, &read, nullptr) || read != size) {
+        free(buf); CloseHandle(h); FI_OnReadComplete(self->client, 2, nullptr, 0); return;
+    }
+    self->handle = h; self->data = buf; self->dataSize = (int32_t)size;
+    LF("[fileio] Read %ls -> %u bytes\n", self->filePath, size);
+    FI_OnReadComplete(self->client, 0, buf, size);
+}
+static void FI_Write(FileIoObj* self, const uint8_t* data, uint32_t size) {
+    if (!self->filePath) { FI_OnWriteComplete(self->client, 2); return; }
+    wchar_t dirbuf[MAX_PATH];
+    if (wcsrchr(self->filePath, L'\\') && (size_t)(wcsrchr(self->filePath, L'\\') - self->filePath) < MAX_PATH) {
+        wcsncpy_s(dirbuf, sizeof(dirbuf) / sizeof(wchar_t), self->filePath,
+                  (size_t)(wcsrchr(self->filePath, L'\\') - self->filePath));
+        dirbuf[(size_t)(wcsrchr(self->filePath, L'\\') - self->filePath)] = 0;
+        CreateDirectoryW(dirbuf, nullptr);
+    }
+    HANDLE h = CreateFileW(self->filePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                          CREATE_ALWAYS, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { LF("[fileio] Write %ls -> kError (open)\n", self->filePath); FI_OnWriteComplete(self->client, 2); return; }
+    DWORD written = 0;
+    if (size > 0 && !WriteFile(h, data, size, &written, nullptr) || written != size) {
+        CloseHandle(h); LF("[fileio] Write %ls -> kError (write)\n", self->filePath); FI_OnWriteComplete(self->client, 2); return;
+    }
+    CloseHandle(h);
+    LF("[fileio] Write %ls -> %u bytes\n", self->filePath, size);
+    FI_OnWriteComplete(self->client, 0);
+}
+static void FI_Close(FileIoObj* self) {
+    if (self->handle && self->handle != INVALID_HANDLE_VALUE) { CloseHandle(self->handle); self->handle = nullptr; }
+    if (self->data) { free(self->data); self->data = nullptr; self->dataSize = 0; }
+    self->opened = 0;
+    LF("[fileio] Close %ls\n", self->filePath ? self->filePath : L"(null)");
+}
+static void* H_CreateFileIO(Host*, void* client) {
+    FileIoObj* obj = new FileIoObj();
+    static void* vtbl[4] = { (void*)FI_Open, (void*)FI_Read, (void*)FI_Write, (void*)FI_Close };
+    obj->vtbl = vtbl;
+    obj->client = client;
+    obj->basePath = _wcsdup(FI_BasePath().c_str());
+    obj->filePath = nullptr;
+    obj->opened = 0;
+    obj->handle = nullptr;
+    obj->data = nullptr;
+    obj->dataSize = 0;
+    LF("[host] CreateFileIO client=%p base=%ls -> %p\n", client, obj->basePath, (void*)obj);
+    return obj;
+}
 static void H_RequestStorageId(Host*, uint32_t version) {
-    if (g_cdmVtbl) ((void (*)(void*, uint32_t, const uint8_t*, uint32_t))g_cdmVtbl[18])(g_cdm, version, nullptr, 0);
+    // Fixed storage id (16 bytes) so the CDM can persist device state via FileIO.
+    static const uint8_t sid[16] = { 'x','1','x','w','v','-','s','t','o','r','a','g','e','-','1','!' };
+    LF("[host] RequestStorageId version=%u -> SetStorageId with fixed 16-byte id\n", version);
+    if (g_cdmVtbl) ((void (*)(void*, uint32_t, const uint8_t*, uint32_t))g_cdmVtbl[18])(g_cdm, version, sid, 16);
 }
 static void H_ReportMetrics(Host*, uint32_t, uint64_t) {}
 
@@ -463,7 +570,10 @@ static void* x1xwv_create_inner(const wchar_t* cdmPath, const wchar_t* browserEx
     g_timerExpired = (void(*)(void*, void*))g_cdmVtbl[8];
 
     LF("call Initialize\n");
-    ((void(*)(void*, bool, bool, bool))g_cdmVtbl[0])(cdm, false, false, false);
+    // Initialize(allowDistinctiveIdentifier, allowPersistentState, useHwSecureCodecs):
+    // persistent state must be enabled or the CDM never calls RequestStorageId /
+    // CreateFileIO, so its device key never reaches the file-backed store.
+    ((void(*)(void*, bool, bool, bool))g_cdmVtbl[0])(cdm, true, true, false);
     uint64_t end = NowMs() + 15000;
     while (NowMs() < end) { PumpTimers(); if (g_initialized) break; Sleep(5); }
     if (!g_initialized) { SetErr("CDM initialization timed out"); return nullptr; }
@@ -486,9 +596,13 @@ X1XWV_API int x1xwv_challenge(void* h, const uint8_t* pssh, uint32_t psshLen,
     EnterCriticalSection(&g_lock);
     ResetWaitState();
     uint32_t promise = ++g_promiseCounter;
-    LF("Challenge: CreateSession promise=%u pssh=%u\n", promise, psshLen);
+    // X1XWV_SESSION_TYPE=1 forces a PersistentLicense session (may trigger
+    // FileIO persistence of device state); default 0 = Temporary.
+    uint32_t sessionType = 0;
+    { const char* env = getenv("X1XWV_SESSION_TYPE"); if (env) sessionType = (uint32_t)atoi(env); }
+    LF("Challenge: CreateSession promise=%u pssh=%u sessionType=%u\n", promise, psshLen, sessionType);
     ((void(*)(void*, uint32_t, uint32_t, uint32_t, const uint8_t*, uint32_t))g_cdmVtbl[3])(
-        g_cdm, promise, 0 /*Temporary*/, 0 /*Cenc*/, pssh, psshLen);
+        g_cdm, promise, sessionType, 0 /*Cenc*/, pssh, psshLen);
     uint64_t end = NowMs() + 20000;
     while (NowMs() < end) {
         PumpTimers();
