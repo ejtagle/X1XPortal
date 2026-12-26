@@ -231,7 +231,7 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                 var imgm = Regex.Match(block, "<img[^>]+src=\"([^\"]+)\"");
                 var img = imgm.Success ? WebUtility.HtmlDecode(imgm.Groups[1].Value) : null;
                 var extra = type;
-                if (!string.IsNullOrEmpty(entitlement))
+                if (!string.IsNullOrEmpty(entitlement) && !string.Equals(entitlement, "Unentitled", StringComparison.OrdinalIgnoreCase))
                     extra = (extra?.Length > 0 ? extra + " · " : "") + entitlement;
                 list.Add(new ProviderSearchHit(
                     ProviderId: Id,
@@ -267,8 +267,9 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
         return list;
     }
 
-    /// <summary>Scrape the public detail page (title, meta description, "Released YYYY").
-    /// Playback renditions are not available yet — Qualities stays empty.</summary>
+    /// <summary>Scrape the public detail page's embedded JSON blob for the main
+    /// title (parentTitle, synopsis, directors/cast, runtime). Playback
+    /// renditions are not available yet — Qualities stays empty.</summary>
     public async Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
     {
         try
@@ -285,8 +286,21 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                 title = title["Prime Video:".Length..].Trim();
             var ptm = Regex.Match(html, "\"parentTitle\":\"([^\"]+)\"");
             if (ptm.Success) title = WebUtility.HtmlDecode(ptm.Groups[1].Value);
-            var dm = Regex.Match(html, "<meta[^>]+name=\"description\"[^>]+content=\"([^\"]*)\"");
-            var desc = dm.Success ? WebUtility.HtmlDecode(dm.Groups[1].Value) : null;
+            // The detail page embeds one JSON blob for the main title: its
+            // genres/cast/synopsis/directors occur just before parentTitle, and
+            // its own "runtime" (e.g. "1 h 53 min", "" for series) right after.
+            string? desc = null;
+            var sm = Regex.Match(html, "\"synopsis\":\"((?:[^\"\\\\]|\\\\.)*)\"");
+            if (sm.Success)
+            {
+                try { desc = JsonSerializer.Deserialize<string>("\"" + sm.Groups[1].Value + "\""); }
+                catch { desc = WebUtility.HtmlDecode(sm.Groups[1].Value); }
+            }
+            if (string.IsNullOrEmpty(desc))
+            {
+                var dm = Regex.Match(html, "<meta[^>]+name=\"description\"[^>]+content=\"([^\"]*)\"");
+                if (dm.Success) desc = WebUtility.HtmlDecode(dm.Groups[1].Value);
+            }
             string? author = null;
             var drm = Regex.Match(html, "\"directors\":\\[(.*?)\\]", RegexOptions.Singleline);
             if (drm.Success)
@@ -295,11 +309,35 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                     .Cast<Match>().Select(m => m.Groups[1].Value).Take(3).ToList();
                 if (names.Count > 0) author = string.Join(", ", names);
             }
-            var ym = Regex.Match(html, "aria-label=\"Released (\\d{4})\"");
-            long length = 0;
-            if (ym.Success && int.TryParse(ym.Groups[1].Value, out var yr))
+            if (author is null)
             {
-                // Only the year is available on the public page; LengthSeconds stays 0.
+                var cm = Regex.Match(html, "\"cast\":\\[(.*?)\\]", RegexOptions.Singleline);
+                if (cm.Success)
+                {
+                    var names = Regex.Matches(cm.Groups[1].Value, "\"name\":\"([^\"]+)\"")
+                        .Cast<Match>().Select(m => m.Groups[1].Value).Take(3).ToList();
+                    if (names.Count > 0) author = string.Join(", ", names);
+                }
+            }
+            long length = 0;
+            if (ptm.Success)
+            {
+                // TV page: the main title's own "runtime" follows parentTitle
+                // ("" for series; episodes carry their own runtime later).
+                var rm = Regex.Match(html[ptm.Index..], "\"runtime\":\"([^\"]*)\"");
+                if (rm.Success) length = ParseRuntimeSeconds(rm.Groups[1].Value);
+            }
+            else
+            {
+                // Movie page: no parentTitle; the first "duration" (seconds)
+                // belongs to the main title.
+                var dm = Regex.Match(html, "\"duration\":(\\d+)");
+                if (dm.Success && long.TryParse(dm.Groups[1].Value, out var dur)) length = dur;
+                else
+                {
+                    var rm = Regex.Match(html, "\"runtime\":\"([^\"]*)\"");
+                    if (rm.Success) length = ParseRuntimeSeconds(rm.Groups[1].Value);
+                }
             }
             return new ProviderContentDetails(
                 Title: title,
@@ -313,6 +351,20 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                 SkipSegments: Array.Empty<ProviderSkipSegment>());
         }
         catch { return null; }
+    }
+
+    /// <summary>Parse a Prime runtime string ("46min", "1 h 53 min", "2h4min")
+    /// into seconds; 0 for empty/series values.</summary>
+    private static long ParseRuntimeSeconds(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return 0;
+        long hours = 0, mins = 0;
+        var hm = Regex.Match(value, "(\\d+)\\s*h");
+        if (hm.Success) hours = long.Parse(hm.Groups[1].Value);
+        var mm = Regex.Match(value, "(\\d+)\\s*min");
+        if (mm.Success) mins = long.Parse(mm.Groups[1].Value);
+        if (!hm.Success && !mm.Success) return 0;
+        return hours * 3600 + mins * 60;
     }
 
     public Task<ProviderPlaybackSession?> StartPlaybackAsync(

@@ -1064,3 +1064,19 @@ From the extracted DSS config (`services.explore` / `services.content`):
   16 hits incl. "Series · 2021 · TV-14", "short-form · … · HD". `GetContentAsync`
   serves cached details. No synopsis in hits (text = title only); "ESPN"
   search returns VOD only — no anonymous live channel/EPG exposure.
+
+## Round 46 — Prime Video detail enrichment (runtime, synopsis, cast)
+
+* Public detail pages embed one JSON blob for the main title. TV pages carry
+  `parentTitle` with `genres`/`cast`/`synopsis`/`directors` just before it and
+  its own `"runtime"` ("" for series) right after; **movie pages have no
+  `parentTitle`** — they carry `"duration":8054` (seconds) / `"runtime":"2 h 14 min"`
+  as the first occurrence.
+* `GetContentAsync` now: Description = first JSON `synopsis` (JSON-unescaped),
+  falling back to the meta description; Author = directors (first 3) else cast
+  (first 3); LengthSeconds = parsed `runtime` (TV) or first `duration` (movie).
+  Search hits no longer leak `entitlement="Unentitled"` into ExtraText.
+* Live verification via new `tools/PrimeTest` harness: Dune (David Lynch)
+  len=8054 s, Dune Part Two (Denis Villeneuve) len=8922 s, Reacher (series)
+  len=0 with synopsis + directors. Playback renditions still not wired
+  (anonymous `GetVodPlaybackResources` needs the QR bearer).
