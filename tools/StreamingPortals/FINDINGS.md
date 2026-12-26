@@ -1117,3 +1117,19 @@ From the extracted DSS config (`services.explore` / `services.content`):
   construction extracted into testable `ProtonVpnSocks5Provider.BuildQrPayload`.
   End-to-end (fork → refresh → logicals → certificate) still needs a Proton
   account to verify live.
+
+## Round 50 — Prime Video authenticated playback-resource layer
+
+* From the Unshackle AMZN reference (`%TEMP%\apks\amzn_service.py`): TV flow =
+  profileSelection (device bearer) → `auth/token` actor_access_token exchange
+  → `detailsPageATF` playbackEnvelope → `GetVodPlaybackResources` manifest
+  (AndroidPlayer/Widevine DualKey DASH) → `GetWidevineLicense`. Anonymous
+  probes: endpoints live (400 without auth; manifest POST returns 200 with
+  `{"globalError":{"code":"Invalid"}}`).
+* New `PrimePlaybackClient` (pure builders/parsers: profile, actor token,
+  envelope extraction, urlSets, license payload) + provider wiring:
+  `ConfigureAsync` keeps the refresh token; `GetContentAsync` populates an
+  "Auto (DASH)" quality (Payload = titleId/manifestUrl/envelope) when signed
+  in and the manifest fetch succeeds. `StartPlaybackAsync` still pending the
+  DASH-CDM proxy (FlowDashCdm pattern) — next slice. Verified offline:
+  `tools/PrimeTest --fixtures` **21/21 checks pass**.

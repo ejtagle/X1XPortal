@@ -46,6 +46,9 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
     private ProxyConfig? _proxy;
     private string? _tokenJson;
     private string _bearer = "";
+    private string? _refreshToken;
+    private string? _actorToken;
+    private const string DeviceId = "95047855cf573479341d134104cfa312"; // Device.device_serial
 
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
 
@@ -90,6 +93,8 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
     {
         _tokenJson = string.IsNullOrWhiteSpace(credentials.Token) ? null : credentials.Token;
         _bearer = "";
+        _refreshToken = null;
+        _actorToken = null;
         if (_tokenJson is not null)
         {
             try
@@ -101,11 +106,105 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                         _bearer = at.GetString() ?? "";
                     else if (doc.RootElement.TryGetProperty("bearer", out var b) && b.ValueKind == JsonValueKind.String)
                         _bearer = b.GetString() ?? "";
+                    if (doc.RootElement.TryGetProperty("refresh_token", out var rt) && rt.ValueKind == JsonValueKind.String)
+                        _refreshToken = rt.GetString();
                 }
             }
-            catch { _bearer = ""; }
+            catch { _bearer = ""; _refreshToken = null; }
         }
         return Task.FromResult(true);
+    }
+
+    // ── Authenticated playback resources (PrimePlaybackClient) ──
+    // profile → actor token → playback envelope → manifest urlSets.
+    // Returns null when not signed in or any step fails (anonymous fallback).
+
+    private async Task<string?> EnsureActorTokenAsync(CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(_actorToken)) return _actorToken;
+        if (string.IsNullOrEmpty(_bearer) || string.IsNullOrEmpty(_refreshToken)) return null;
+        try
+        {
+            using var http = MakeHttp();
+            // 1. Default profile (device bearer).
+            using var profReq = new HttpRequestMessage(HttpMethod.Get,
+                $"https://{PrimePlaybackClient.ManifestHostUs}/lrcedge/getDataByJavaTransform/v1/lr/profiles/profileSelection");
+            profReq.Headers.Add("deviceTypeID", Device["device_type"]!.ToString()!);
+            profReq.Headers.Add("deviceID", DeviceId);
+            profReq.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _bearer);
+            profReq.Headers.TryAddWithoutValidation("Accept", "application/json");
+            using var profResp = await http.SendAsync(profReq, ct).ConfigureAwait(false);
+            if (!profResp.IsSuccessStatusCode) return null;
+            var profileId = PrimePlaybackClient.ParseProfileId(
+                JsonDocument.Parse(await profResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement);
+            if (string.IsNullOrEmpty(profileId)) return null;
+            // 2. Actor token exchange (refresh token).
+            using var tokenReq = new HttpRequestMessage(HttpMethod.Post, "https://api.amazon.com/auth/token")
+            {
+                Content = new StringContent(
+                    PrimePlaybackClient.BuildActorTokenRequest(profileId, Device["device_type"]!.ToString()!, _refreshToken)
+                        .ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            using var tokenResp = await http.SendAsync(tokenReq, ct).ConfigureAwait(false);
+            if (!tokenResp.IsSuccessStatusCode) return null;
+            _actorToken = PrimePlaybackClient.ParseActorToken(
+                JsonDocument.Parse(await tokenResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement);
+            return _actorToken;
+        }
+        catch { return null; }
+    }
+
+    private async Task<string?> FetchEnvelopeAsync(string titleId, CancellationToken ct)
+    {
+        var actorToken = await EnsureActorTokenAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(actorToken)) return null;
+        try
+        {
+            using var http = MakeHttp();
+            var url = $"https://{PrimePlaybackClient.ManifestHostUs}/lrcedge/getDataByJavaTransform/v1/lr/detailsPage/detailsPageATF" +
+                      $"?itemId={Uri.EscapeDataString(titleId)}&presentationScheme=android-tv-react" +
+                      $"&deviceTypeID={Device["device_type"]}&deviceID={DeviceId}&roles=playback-envelope-supported";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + actorToken);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            return PrimePlaybackClient.ExtractPlaybackEnvelope(
+                JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement);
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Fetch the DASH manifest URL set for a title (null when signed
+    /// out or the resource call fails). The envelope is needed by the license
+    /// step, so it is returned alongside the URL set.</summary>
+    private async Task<(PrimePlaybackClient.UrlSet Set, string? Protocol, string Envelope)?> FetchManifestAsync(
+        string titleId, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(_bearer)) return null;
+        var envelope = await FetchEnvelopeAsync(titleId, ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(envelope)) return null;
+        try
+        {
+            using var http = MakeHttp();
+            var url = $"https://{PrimePlaybackClient.ManifestHostUs}/playback/prs/GetVodPlaybackResources" +
+                      $"?deviceID={DeviceId}&deviceTypeID={Device["device_type"]}&gascEnabled=false" +
+                      $"&marketplaceID={PrimePlaybackClient.MarketplaceUs}&uxLocale=en_EN&firmware=1" +
+                      $"&titleId={Uri.EscapeDataString(titleId)}&nerid={Guid.NewGuid():N}";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(
+                    PrimePlaybackClient.BuildManifestPayload(titleId, envelope).ToJsonString(),
+                    Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _bearer);
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var (sets, protocol) = PrimePlaybackClient.ParseUrlSets(
+                JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).RootElement);
+            return sets.Count > 0 ? (sets[0], protocol, envelope) : null;
+        }
+        catch { return null; }
     }
 
     // ── IQrLoginProvider ──
@@ -339,13 +438,30 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                     if (rm.Success) length = ParseRuntimeSeconds(rm.Groups[1].Value);
                 }
             }
+            var qualities = Array.Empty<ProviderQualityOption>();
+            // Signed in (QR bearer): fetch the real DASH manifest URL set.
+            // StartPlaybackAsync still needs the DASH-CDM proxy (next slice);
+            // the quality entry carries the manifest + envelope for it.
+            if (!string.IsNullOrEmpty(_bearer))
+            {
+                var manifest = await FetchManifestAsync(itemId, ct).ConfigureAwait(false);
+                if (manifest is { } m)
+                {
+                    var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["titleId"] = itemId, ["manifestUrl"] = m.Set.Url,
+                        ["protocol"] = m.Protocol, ["envelope"] = m.Envelope,
+                    });
+                    qualities = new[] { new ProviderQualityOption("Auto (DASH)", 0, 0, payload) };
+                }
+            }
             return new ProviderContentDetails(
                 Title: title,
                 Author: author,
                 LengthSeconds: length,
                 IsLive: false,
                 Description: desc,
-                Qualities: Array.Empty<ProviderQualityOption>(),
+                Qualities: qualities,
                 Audios: Array.Empty<ProviderAudioOption>(),
                 Subtitles: Array.Empty<ProviderSubtitleOption>(),
                 SkipSegments: Array.Empty<ProviderSkipSegment>());
