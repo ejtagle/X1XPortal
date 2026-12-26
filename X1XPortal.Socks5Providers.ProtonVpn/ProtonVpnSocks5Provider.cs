@@ -225,6 +225,11 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() : null;
 
+    /// <summary>TV QR payload: the account.proton.me sign-in URL for a fork
+    /// user code (scanned by the phone, or entered at the same URL).</summary>
+    public static string BuildQrPayload(string userCode) =>
+        QrPrefix + Uri.EscapeDataString(userCode) + $"?clientId={TvClientId}&source=apk";
+
     public async Task<QrLoginStart?> StartQrLoginAsync(CancellationToken ct)
     {
         try
@@ -236,11 +241,9 @@ public sealed class ProtonVpnSocks5Provider : ISocks5ListProvider, IAuthConfigur
             var selector = Str(doc.RootElement, "Selector");
             var userCode = Str(doc.RootElement, "UserCode");
             if (string.IsNullOrEmpty(selector) || string.IsNullOrEmpty(userCode)) return null;
-            var payload = QrPrefix + Uri.EscapeDataString(userCode) +
-                          $"?clientId={TvClientId}&source=apk";
             return new QrLoginStart(
                 LoginId: selector,
-                Payload: payload,
+                Payload: BuildQrPayload(userCode),
                 ExpiresAt: DateTimeOffset.UtcNow.AddMinutes(10),
                 Instructions: "Scan this QR code with your phone and approve the sign-in on account.proton.me.",
                 DisplayCode: userCode);

@@ -1102,3 +1102,18 @@ From the extracted DSS config (`services.explore` / `services.content`):
 * Live verification via new `tools/NetflixTest` harness: 19 hits with real ids
   (e.g. `81749470` Guarding Stars), synopses via GetContentAsync, stable
   `SearchAsync("Guarding")` → 1 hit. Playback still unwired (needs MSL).
+
+## Round 49 — ProtonVPN crypto offline verification + PKCS#8 normalization
+
+* New `tools/ProtonTest` harness (offline): Ed25519→X25519 derivation matches
+  an independent Python/cryptography vector (seed `00..1f` →
+  `OJTupJxYCu+BaTV2K+BJVZ1tFEDe3hLmoSXxhB//jm8=`); generated keys have correct
+  PEM headers, 44-byte Ed25519 SPKI, clamped derived scalars; wg-quick config
+  golden text; QR payload format — **24/24 checks pass**.
+* Caught a real format risk: BouncyCastle writes Ed25519 PKCS#8 as an 83-byte
+  nested-OCTET-STRING form; `ProtonCertificate.Generate` now re-encodes the
+  private key as the standard 48-byte gopenpgp/OpenSSL template (last 32 bytes
+  are the seed either way, so derivation was already correct). QR payload
+  construction extracted into testable `ProtonVpnSocks5Provider.BuildQrPayload`.
+  End-to-end (fork → refresh → logicals → certificate) still needs a Proton
+  account to verify live.
