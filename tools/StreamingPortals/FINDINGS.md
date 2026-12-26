@@ -1256,6 +1256,12 @@ From the extracted DSS config (`services.explore` / `services.content`):
   playback stack is now one shared implementation with per-provider
   resolve/license glue only.
 
+## Round 62 — Disney+ recommended feed cap 60 → 120
+
+* No live-manifest fixtures exist locally, so Prime live playback stays
+  unbuildable. Disney+ feed cap raised (follow up to 8 collection pages):
+  live `GetRecommendedAsync` → **120 hits in 0.8 s** (was 60).
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel

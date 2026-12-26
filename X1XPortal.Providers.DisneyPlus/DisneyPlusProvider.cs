@@ -215,14 +215,14 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                 if (!doc.RootElement.TryGetProperty("props", out var props) ||
                     !props.TryGetProperty("pageProps", out var pp) ||
                     !pp.TryGetProperty("stitchDocument", out var stitch)) return list;
-                CollectCards(stitch, list, seen, 60);
-                pageUrls = CollectPageUrls(stitch).Take(4).ToList();
+                CollectCards(stitch, list, seen, 120);
+                pageUrls = CollectPageUrls(stitch).Take(8).ToList();
             }
             // The homepage only previews a few rails; each /browse/page-<uuid>
             // collection page carries ~150 entity cards of its own.
             foreach (var page in pageUrls)
             {
-                if (list.Count >= 60) break;
+                if (list.Count >= 120) break;
                 using var resp = await http.GetAsync("https://www.disneyplus.com/browse/" + page, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode) continue;
                 var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -232,7 +232,7 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                 if (!doc.RootElement.TryGetProperty("props", out var props) ||
                     !props.TryGetProperty("pageProps", out var pp) ||
                     !pp.TryGetProperty("stitchDocument", out var stitch)) continue;
-                CollectCards(stitch, list, seen, 60);
+                CollectCards(stitch, list, seen, 120);
             }
         }
         catch { }
