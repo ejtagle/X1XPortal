@@ -37,6 +37,15 @@ if (args.Length > 0 && args[0] == "--msl")
 
 using var provider = new NetflixProvider();
 
+if (args.Length > 0 && args[0] == "--cold")
+{
+    // GetContentAsync before any feed fetch: must self-heal via the feed.
+    var d = await provider.GetContentAsync("81749470", CancellationToken.None);
+    Console.WriteLine($"cold GetContentAsync(81749470) -> " +
+        (d is null ? "null" : $"{d.Title} len={d.LengthSeconds}s desc={(d.Description ?? "-")[..Math.Min(80, (d.Description ?? "-").Length)]}"));
+    return 0;
+}
+
 var sw = System.Diagnostics.Stopwatch.StartNew();
 var hits = await provider.GetRecommendedAsync(CancellationToken.None);
 sw.Stop();

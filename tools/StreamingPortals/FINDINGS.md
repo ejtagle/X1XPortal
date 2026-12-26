@@ -1195,6 +1195,18 @@ From the extracted DSS config (`services.explore` / `services.content`):
   live end-to-end QR verification (approval + refresh/logicals/certificate
   still need a Proton account).
 
+## Round 57 — Netflix details self-healing; STATUS refresh
+
+* `connectionPairing` (disney.connections.edge.bamgrid.com) returns 401
+  `access-token.invalid` anonymously — it is signed-in device linking, not a
+  sign-in QR flow, so Disney QR stays blocked. The DSS playback request
+  builder is deeply obfuscated in the APK (response models only).
+* `NetflixProvider.GetContentAsync` now refreshes the TTL-cached feed once
+  on a cache miss instead of returning null (verified cold: Guarding Stars
+  details without a prior feed fetch).
+* STATUS.md rewritten to reflect rounds 44–57 (Prime DASH-CDM proxy, Disney
+  feed/search enrichment, Netflix real ids, Proton QR live start).
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel

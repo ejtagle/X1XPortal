@@ -161,20 +161,29 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
         return list;
     }
 
-    public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
+    public async Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
     {
-        lock (_feedCache)
+        ProviderContentDetails? FromCache()
         {
-            if (_feedCache.TryGetValue(itemId, out var meta))
-                return Task.FromResult<ProviderContentDetails?>(new ProviderContentDetails(
-                    Title: meta.Title, Author: null, LengthSeconds: meta.RuntimeSeconds,
-                    IsLive: false, Description: meta.Synopsis,
-                    Qualities: Array.Empty<ProviderQualityOption>(),
-                    Audios: Array.Empty<ProviderAudioOption>(),
-                    Subtitles: Array.Empty<ProviderSubtitleOption>(),
-                    SkipSegments: Array.Empty<ProviderSkipSegment>()));
+            lock (_feedCache)
+            {
+                if (_feedCache.TryGetValue(itemId, out var meta))
+                    return new ProviderContentDetails(
+                        Title: meta.Title, Author: null, LengthSeconds: meta.RuntimeSeconds,
+                        IsLive: false, Description: meta.Synopsis,
+                        Qualities: Array.Empty<ProviderQualityOption>(),
+                        Audios: Array.Empty<ProviderAudioOption>(),
+                        Subtitles: Array.Empty<ProviderSubtitleOption>(),
+                        SkipSegments: Array.Empty<ProviderSkipSegment>());
+            }
+            return null;
         }
-        return Task.FromResult<ProviderContentDetails?>(null);
+        var cached = FromCache();
+        if (cached is not null) return cached;
+        // Cache miss (feed not fetched yet, or stale): refresh the feed once
+        // and retry — GetRecommendedAsync is TTL-cached so this is cheap.
+        await GetRecommendedAsync(ct).ConfigureAwait(false);
+        return FromCache();
     }
 
     public Task<ProviderPlaybackSession?> StartPlaybackAsync(

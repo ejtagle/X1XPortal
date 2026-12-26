@@ -1,104 +1,100 @@
 # Streaming portals — status snapshot
 
-(Working notes are in FINDINGS.md; this is the short "what works" table.)
+(Working notes are in FINDINGS.md; this is the short "what works" table.
+Updated through round 57, 2026-12-26.)
 
 | plugin | assembly | state |
 |---|---|---|
-| Prime Video | `X1XPortal.Providers.PrimeVideo` | QR login live; search/details/recommended live; playback pending |
-| Disney+ | `X1XPortal.Providers.DisneyPlus` | feed, real search, details live; account login/playback pending |
-| Netflix | `X1XPortal.Providers.Netflix` | scaffold; MSL port in progress (handshake blocked 400) |
-| ProtonVPN | `X1XPortal.Socks5Providers.ProtonVpn` | QR login live; server list/WireGuard pending |
+| Prime Video | `X1XPortal.Providers.PrimeVideo` | QR login live; search/details/recommended live; authenticated playback-resource layer + DASH-CDM proxy implemented (needs account to verify end-to-end) |
+| Disney+ | `X1XPortal.Providers.DisneyPlus` | feed (60 hits), real search (series/episode enrichment), details live; account login/playback pending (profile-gated) |
+| Netflix | `X1XPortal.Providers.Netflix` | Tudum feed with real watch ids + synopses + details; MSL port done (RSA handshake 400 = server requires Widevine) |
+| ProtonVPN | `X1XPortal.Socks5Providers.ProtonVpn` | QR fork start verified live; crypto/config offline-verified; refresh/logicals/certificate needs an account |
 
-Build: `dotnet build X1XPortalClient.csproj -c Release` → 0 errors; DLLs land in
-`bin/Release/net8.0-windows/plugins/` (VodPlugin for providers, Socks5Plugin for
-ProtonVPN).
+Build: `dotnet build X1XPortalClient.csproj -c Release` → 0 errors, 0 warnings.
+Live harnesses: `tools/DisneyTest`, `tools/PrimeTest` (incl. `--fixtures`),
+`tools/NetflixTest`, `tools/ProtonTest` (incl. `--qr`).
 
 ## Prime Video (`id: primevideo`)
 
 Live-verified:
-- **QR login** (`IQrLoginProvider`): `POST api.amazon.com/auth/create/codepair`
-  → `public_code`; QR `https://app.primevideo.com/mytv?r=web&code=<public_code>`;
-  poll `POST /auth/register` (401 `Unauthorized` = Pending, 200 → bearer tokens
-  saved as `ProviderCredentials.Token`).
-- **Search**: scrape `primevideo.com/search/ref=atv_nb_sr?phrase=…` → ≤40 cards
-  (title, entity type, detail id, poster). Live: "reacher" → 40.
-- **Details**: scrape `/detail/<id>` → title, description; year/runtime present.
-  Live: Reacher - Season 4.
-- **Recommended**: broad public searches ("popular" + "amazon original"),
-  deduped. Live: 79 hits.
-- Regions list, proxy configurable, Token auth.
+- **QR login**: `POST api.amazon.com/auth/create/codepair` → `public_code`;
+  QR `https://app.primevideo.com/mytv?r=web&code=<public_code>`; poll
+  `POST /auth/register` (401 = Pending, 200 → bearer tokens saved as
+  `ProviderCredentials.Token`).
+- **Search**: scrape `primevideo.com/search/ref=atv_nb_sr?phrase=…` → ≤40
+  cards (title, entity type, detail id, poster).
+- **Details**: scrape `/detail/<id>` embedded JSON → title, synopsis, Author
+  (directors else cast), LengthSeconds (runtime/duration). Live: Dune
+  8054 s, Dune Part Two 8922 s.
+- **Recommended**: broad + genre public searches, deduped. Live: 156 hits.
+- **Playback resources** (`PrimePlaybackClient`): profile → actor token →
+  `detailsPageATF` envelope → `GetVodPlaybackResources` urlSets; fixture-
+  verified (21/21). `GetContentAsync` populates an "Auto (DASH)" quality when
+  signed in; `PrimeDashCdm` (adapted from FlowDashCdm) decrypts DASH via the
+  Widevine CDM loopback. End-to-end needs a Prime account.
 
-Pending: playback (needs device bearer from QR + DRM licence endpoints:
-GetVodPlaybackResources / GetWidevineLicense / GetPlayReadyLicense), richer
-details from the JSON API, EPG/LiveTV (not exposed by the SVOD app).
+Pending: live account verification of playback; EPG/LiveTV (no public
+channel listing; live playback needs the authenticated live flow).
 
 ## Disney+ (`id: disneyplus`)
 
 Live-verified:
-- **Homepage feed** (`GetRecommendedAsync`): disneyplus.com Next.js
-  `__NEXT_DATA__.stitchDocument` cards → 29 hits with posters (ripcut CDN).
-- **Anonymous DSS token**: registerDevice GraphQL with app apiKey (see findings;
-  `extensions.sdk.token.accessToken`, region from session) → cached.
-- **Search** (`SearchAsync`): content `getSiteSearch` (version 5.1, region from
-  session) → 15 hits for "moana" (title, program type, runtime, poster);
-  fallback to homepage title filter.
-- **Details** (`GetContentAsync`): `/browse/entity-<uuid>` page scrape
-  (`DetailEntityHero`: title, synopsis, runtime); search-hit IDs use a cached
-  title/runtime fallback (search contentId ≠ browse entity id).
+- **Homepage + collection-page feed**: `__NEXT_DATA__.stitchDocument` cards,
+  following up to 4 `/browse/page-*` pages → 60 hits with posters.
+- **Anonymous DSS token**: registerDevice GraphQL (app apiKey) → cached
+  `extensions.sdk.token.accessToken`, region from session.
+- **Search**: content `getSiteSearch` (retry on 504) → title, program type,
+  runtime, year, rating, format, `Series · S# E#` / year-range enrichment,
+  posters for movies and series; fallback to homepage title filter.
+- **Details**: `/browse/entity-<uuid>` scrape (`DetailEntityHero`: title,
+  synopsis, runtime); search-hit IDs use a cached metadata fallback
+  (search contentId ≠ browse entity id).
 
 Pending: account sign-in (MyDisney email/password; this APK has **no TV QR
-sign-in**), profiles, playback (anonymous → 403 "Profile not present"), full
-details for search hits, explore search 400, EPG/LiveTV (N/A).
+sign-in**; `connectionPairing` is signed-in device linking only), playback
+(`mediaPayload`/`ctr-regular` → 403 "Profile not present" anonymously;
+Dmc* detail endpoints 404 anonymously), EPG/LiveTV (N/A anonymously).
 
 ## Netflix (`id: netflix`)
 
-- `NetflixProvider` scaffold only (all content methods empty).
-- MSL C# port so far: `MslCrypto` (AES-CBC chunk, HMAC, GZIP), `MslMessage`
-  (header/message create, concat parse, payload decrypt), `MslSession`
-  (send/parse), `MslTvHandshake.RsaHandshakeAsync`, `MslTvBootstrap`
-  (Android TV config → nfvdid, AUI startup URL, pathEvaluator).
-- Live: config 200 + nfvdid, AUI 200, healthcheck 200, pathEvaluator 200 —
-  but the **RSA MSL handshake returns HTTP 400** (empty body). tv_otp reference
-  always uses the Widevine handshake path and an ESN derived from a real
-  Widevine system id; no `.wvd` is available on this machine.
-- Pending: real MSL handshake (need `.wvd` or valid Widevine path), CLCS/tv_otp
-  pairing-code flow, catalogue/search.
+Live-verified:
+- **Tudum feed**: `tudum/top10` + `/tv` → 19 hits with real watch ids,
+  title art thumbnails, year/rating in ExtraText; embedded `top10Video`
+  gives synopses.
+- **Details**: `GetContentAsync` returns cached title/synopsis/runtime and
+  self-heals by refreshing the feed on a cache miss.
+- **Search**: title filter over the feed.
+
+Pending: real catalogue/search (login-gated), MSL handshake (RSA fallback
+returns HTTP 400 live — the Python reference fails identically; the server
+requires the Widevine path), CLCS/tv_otp pairing-code QR login (needs a
+`.wvd`; runtime extraction from the Chrome CDM was blocked — Round 44).
 
 ## ProtonVPN (`id: socks5-protonvpn`, SOCKS5 list source)
 
 Live-verified:
-- **TV QR login**: `GET api.protonvpn.ch/auth/v4/sessions/forks` (headers
-  `x-pm-appversion: android_tv-vpn@5.22.38.0+apk`, `x-pm-apiversion: 4`) →
-  Selector + UserCode; QR `https://account.proton.me/vpn/tv/code/<UserCode>?clientId=android_tv-vpn&source=apk`;
-  poll `GET auth/v4/sessions/forks/{selector}` (HTTP 422 = Pending) → fork
-  response JSON saved as the provider token.
-- Surfaced in the credentials dialog (SOCKS5 providers with IAuthConfigurable
-  are included).
+- **TV QR start**: `GET api.protonvpn.ch/auth/v4/sessions/forks` → Selector +
+  UserCode; QR `https://account.proton.me/vpn/tv/code/<UserCode>?clientId=android_tv-vpn&source=apk`;
+  poll `GET auth/v4/sessions/forks/{selector}` (HTTP 422 = Pending).
+- **Crypto/config (offline, 24/24 checks)**: Ed25519 generation (standard
+  48-byte PKCS#8) → X25519 derivation (Python vector), wg-quick config
+  golden text, QR payload format.
 
-Pending: refresh token → access token, `/vpn/v2/logicals` (needs auth),
-certificate/WireGuard config generation → actual `Socks5Server` entries.
+Code complete, untested end-to-end (needs a Proton account): refresh token →
+access token, `/vpn/v2/logicals` → `Socks5Server{WireGuardConfig}` entries
+(Host=logical name, Port 51820, Country, Source "protonvpn").
 
-## Not started
+## Shared infrastructure
 
-- EPG / LiveTV for any of the three SVOD portals (they expose no linear guide).
-- Shared code refactors beyond reusing `ProxySupport`, the QR dialog and the
-  provider interfaces.
+- `ProxySupport` (SOCKS5 egress) + `PortalHttp` (shared HttpClient factory
+  for all four providers), provider interfaces, QR dialog, Widevine CDM host
+  (`IWidevineCdm` / forged host), and the DASH-CDM loopback pattern
+  (Flow → Prime).
 
-## Addendum (rounds 34-38)
+## Not started / blocked
 
-- Disney+ search hits: poster thumbnail from `image.tile` + `programType · year · rating`
-  in ExtraText (e.g. `movie · 2016 · PG`); search-hit full details still only
-  title/runtime (search contentId is a different id space from web entity UUIDs).
-- Prime Video details: Title from `parentTitle`, Author from directors.
-- ProtonVPN (code, not yet verified against a signed-in account):
-  - `auth/v4/refresh` (UID + RefreshToken → AccessToken, RefreshToken, ExpiresIn);
-  - `/vpn/v2/logicals` fetch (Bearer + x-pm-uid) → logicals (ExitCountry, Name,
-    first server EntryIP + X25519PublicKey) → SupportedCountries;
-  - Ed25519 key (BouncyCastle) → `POST /vpn/v1/certificate`
-    (ClientPublicKeyMode "EC", DeviceName "Android TV", Mode "session");
-    X25519 private derivation verified against Python;
-  - `GetServersAsync` builds `Socks5Server{WireGuardConfig}` per logical
-    (Host=logical name, Port 51820, Country, Source "protonvpn",
-    ProtonWireGuard.BuildConfig with EntryIP:51820 / X25519PublicKey).
-- Netflix: MSL C# port (crypto/message/session/RSA handshake/bootstrap incl.
-  pathEvaluator) — RSA handshake returns HTTP 400; no .wvd on this machine.
+- EPG / LiveTV for any of the three SVOD portals (no public linear guide;
+  all authenticated-only).
+- Disney+ playback (`mediaPayload` request shape is obfuscated in the APK);
+  Netflix playback (MSL + Widevine identity).
+- Disney+ QR login (no TV QR in this APK; account is email/password).
