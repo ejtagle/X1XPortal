@@ -328,7 +328,7 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
                     DurationText: null,
                     ExtraText: extra,
                     ThumbnailUrl: img));
-                if (list.Count >= 40) break;
+                if (list.Count >= 60) break;
             }
         }
         catch { }

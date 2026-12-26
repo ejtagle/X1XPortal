@@ -1223,6 +1223,16 @@ From the extracted DSS config (`services.explore` / `services.content`):
   correct and exercised; the `.wvd` extraction avenue via persisted device
   state is closed for this CDM/flow.
 
+## Round 59 — Disney `getAiring` profile-gated; Prime search cap raised
+
+* `svc/content/Airing` (getAiring/getAiringByAiringId) returns 404 anonymously
+  in all forms — the whole `svc/content/*` family is profile-gated, closing
+  the EPG avenue without a signed-in profile. The DSS playback request
+  builder is obfuscated in the APK (response models only).
+* Prime public search pages carry ~56 unique detail ids but `SearchAsync`
+  capped at 40 (pagination params return the same page). Cap raised to 60:
+  live `SearchAsync("reacher")` → 60 hits (was 40).
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel
