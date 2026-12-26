@@ -211,19 +211,68 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
         try
         {
             using var http = MakeHttp();
-            using var resp = await http.GetAsync("https://www.disneyplus.com/", ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return list;
-            var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var m = Regex.Match(html, "<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", RegexOptions.Singleline);
-            if (!m.Success) return list;
-            using var doc = JsonDocument.Parse(m.Groups[1].Value);
-            if (!doc.RootElement.TryGetProperty("props", out var props) ||
-                !props.TryGetProperty("pageProps", out var pp) ||
-                !pp.TryGetProperty("stitchDocument", out var stitch)) return list;
-            CollectCards(stitch, list, new HashSet<string>(StringComparer.Ordinal), 60);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            List<string> pageUrls;
+            using (var resp = await http.GetAsync("https://www.disneyplus.com/", ct).ConfigureAwait(false))
+            {
+                if (!resp.IsSuccessStatusCode) return list;
+                var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var m = Regex.Match(html, "<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", RegexOptions.Singleline);
+                if (!m.Success) return list;
+                using var doc = JsonDocument.Parse(m.Groups[1].Value);
+                if (!doc.RootElement.TryGetProperty("props", out var props) ||
+                    !props.TryGetProperty("pageProps", out var pp) ||
+                    !pp.TryGetProperty("stitchDocument", out var stitch)) return list;
+                CollectCards(stitch, list, seen, 60);
+                pageUrls = CollectPageUrls(stitch).Take(4).ToList();
+            }
+            // The homepage only previews a few rails; each /browse/page-<uuid>
+            // collection page carries ~150 entity cards of its own.
+            foreach (var page in pageUrls)
+            {
+                if (list.Count >= 60) break;
+                using var resp = await http.GetAsync("https://www.disneyplus.com/browse/" + page, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) continue;
+                var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var m = Regex.Match(html, "<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", RegexOptions.Singleline);
+                if (!m.Success) continue;
+                using var doc = JsonDocument.Parse(m.Groups[1].Value);
+                if (!doc.RootElement.TryGetProperty("props", out var props) ||
+                    !props.TryGetProperty("pageProps", out var pp) ||
+                    !pp.TryGetProperty("stitchDocument", out var stitch)) continue;
+                CollectCards(stitch, list, seen, 60);
+            }
         }
         catch { }
         return list;
+    }
+
+    /// <summary>Collect distinct `/browse/page-<uuid>` segments from a
+    /// stitchDocument (collection pages worth following for more cards).</summary>
+    private static List<string> CollectPageUrls(JsonElement e)
+    {
+        var urls = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Walk(JsonElement el)
+        {
+            if (el.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var p in el.EnumerateObject())
+                {
+                    if (p.NameEquals("url") && p.Value.ValueKind == JsonValueKind.String &&
+                        p.Value.GetString() is { } u && u.StartsWith("/browse/page-", StringComparison.Ordinal) &&
+                        seen.Add(u.Substring("/browse/".Length)))
+                        urls.Add(u.Substring("/browse/".Length));
+                    Walk(p.Value);
+                }
+            }
+            else if (el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray()) Walk(item);
+            }
+        }
+        Walk(e);
+        return urls;
     }
 
     /// <summary>Real search via the content service's getSiteSearch endpoint

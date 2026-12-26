@@ -1150,3 +1150,12 @@ From the extracted DSS config (`services.explore` / `services.content`):
   the dict form. End-to-end playback still needs a Prime account to verify
   live (no test credentials); fixture checks + the inherited decryption stack
   are the verification this round.
+
+## Round 52 — Disney+ recommended feed follows collection pages
+
+* DmcVideo/DmcSeries bundle & meta endpoints confirmed profile-gated (404
+  anonymously, all id forms). The homepage stitchDocument links 14
+  `/browse/page-<uuid>` collection pages (one carries ~148 entity cards vs 29
+  from the homepage alone). `GetRecommendedAsync` now collects the first 4
+  page URLs from the homepage stitch and follows them (deduped, cap 60).
+  Live: 60 hits (was 29), first hit details work (synopsis + runtime).
