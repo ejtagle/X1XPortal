@@ -351,17 +351,21 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
 
     /// <summary>No public content feed exists on primevideo.com (the homepage has
     /// no detail links), so the suggestions feed reuses the public search page
-    /// with broad queries and de-duplicates the combined cards.</summary>
+    /// with broad and genre queries and de-duplicates the combined cards.</summary>
     public async Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct)
     {
         var list = new List<ProviderSearchHit>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var q in new[] { "popular", "amazon original" })
+        foreach (var q in new[]
+                 {
+                     "popular", "amazon original", "action", "comedy", "drama", "thriller",
+                     "documentary", "horror", "romance", "kids",
+                 })
         {
             var hits = await SearchAsync(q, ct).ConfigureAwait(false);
             foreach (var h in hits)
                 if (seen.Add(h.ItemId)) list.Add(h);
-            if (list.Count >= 60) break;
+            if (list.Count >= 120) break;
         }
         return list;
     }

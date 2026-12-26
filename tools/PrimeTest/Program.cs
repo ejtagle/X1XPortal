@@ -71,6 +71,16 @@ if (args.Length > 0 && args[0] == "--fixtures")
 
 var query = args.Length > 0 ? args[0] : "reacher";
 using var provider = new PrimeVideoProvider();
+if (args.Length > 0 && args[0] == "--recommended")
+{
+    var recSw = System.Diagnostics.Stopwatch.StartNew();
+    var rec = await provider.GetRecommendedAsync(CancellationToken.None);
+    recSw.Stop();
+    Console.WriteLine($"GetRecommendedAsync -> {rec.Count} hits in {recSw.Elapsed.TotalSeconds:F1}s");
+    foreach (var h in rec.Take(12))
+        Console.WriteLine($"  {h.ItemId} | {h.Title} | {h.ExtraText ?? "-"} | thumb={(!string.IsNullOrEmpty(h.ThumbnailUrl))}");
+    return 0;
+}
 
 var sw = System.Diagnostics.Stopwatch.StartNew();
 var hits = await provider.SearchAsync(query, CancellationToken.None);

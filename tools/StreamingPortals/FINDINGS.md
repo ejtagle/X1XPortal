@@ -1174,3 +1174,12 @@ From the extracted DSS config (`services.explore` / `services.content`):
   `tv_otp.py` uses, with a `.wvd`). The 400 is server-side, not a C# bug;
   Netflix QR login remains blocked on a Widevine device identity (see Round
   44 `.wvd` extraction negative result).
+
+## Round 54 — Prime Video recommended feed: genre queries
+
+* `GetRecommendedAsync` now queries popular/amazon-original plus action,
+  comedy, drama, thriller, documentary, horror, romance and kids (each
+  public search page returns 40 cards), deduped, cap 120. Live: **156 hits**
+  (was 79) in 5.0 s. Netflix TV `top10Video` carries no extra fields
+  (parentShow/number/maturityRating absent), so the Netflix feed is already
+  maximal from the Tudum pages.
