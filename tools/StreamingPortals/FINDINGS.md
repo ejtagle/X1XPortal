@@ -1233,6 +1233,19 @@ From the extracted DSS config (`services.explore` / `services.content`):
   capped at 40 (pagination params return the same page). Cap raised to 60:
   live `SearchAsync("reacher")` → 60 hits (was 40).
 
+## Round 60 — Shared `X1XPortal.Providers.DashCdm` library
+
+* The Widevine-DASH stack was duplicated between `FlowDashCdm` (814 lines)
+  and `PrimeDashCdm` (792 lines). Extracted the pure helpers into a new
+  shared project: `DashTrackPlan`, `DashMpd` (track selection + clear-manifest
+  synthesis), `DashTencInfo`, `DashInit` (pssh find, init→clear rewriting).
+  Both providers now reference `X1XPortal.Providers.DashCdm`; loopback
+  servers and license glue stay per-provider (client-coupled). Flow
+  814→522 lines, Prime 792→500 lines; full client build clean (0 errors,
+  0 warnings), all harnesses pass (Prime fixtures, Disney/Prime/Netflix
+  live, Proton offline). The AMZN reference has no live-title handling, so
+  Prime live playback stays unbuildable without a live manifest sample.
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel

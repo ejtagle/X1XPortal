@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>X1XPortal.Providers.DashCdm</AssemblyName>
+    <RootNamespace>X1XPortalClient.DashCdm</RootNamespace>
+    <Version>1.0.0</Version>
+    <Description>Shared Widevine-DASH helpers (MPD parsing, tenc parsing, init-segment rewriting) used by the provider CDM stacks.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+  </ItemGroup>
+
+</Project>

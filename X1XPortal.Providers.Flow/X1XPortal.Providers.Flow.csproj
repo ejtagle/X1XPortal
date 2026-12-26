@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\X1XPortal.Abstractions\X1XPortal.Abstractions.csproj" />
+    <ProjectReference Include="..\X1XPortal.Providers.DashCdm\X1XPortal.Providers.DashCdm.csproj" />
   </ItemGroup>
 
 </Project>
