@@ -374,7 +374,15 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
             if (title.StartsWith("Prime Video:", StringComparison.OrdinalIgnoreCase))
                 title = title["Prime Video:".Length..].Trim();
             var ptm = Regex.Match(html, "\"parentTitle\":\"([^\"]+)\"");
-            if (ptm.Success) title = WebUtility.HtmlDecode(ptm.Groups[1].Value);
+            if (ptm.Success)
+            {
+                title = WebUtility.HtmlDecode(ptm.Groups[1].Value);
+                // Series pages carry "seasonNumber":N right after parentTitle;
+                // restore the season the <title> had ("Reacher - Season 4").
+                var seasM = Regex.Match(html[ptm.Index..], "\"seasonNumber\":(\\d+)");
+                if (seasM.Success && int.TryParse(seasM.Groups[1].Value, out var season) && season > 0)
+                    title += " · Season " + season;
+            }
             // The detail page embeds one JSON blob for the main title: its
             // genres/cast/synopsis/directors occur just before parentTitle, and
             // its own "runtime" (e.g. "1 h 53 min", "" for series) right after.

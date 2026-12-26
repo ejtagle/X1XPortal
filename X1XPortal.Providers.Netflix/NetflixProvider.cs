@@ -83,12 +83,16 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
         PortalHttp.CreateClient(_proxy, PortalHttp.ChromeUserAgent, "en-US,en;q=0.9");
 
     /// <summary>No public Netflix search API: filter the Tudum Top-10 feed by title
-    /// for now (placeholder until an authenticated MSL search exists).</summary>
+    /// (or by year/rating in ExtraText) for now (placeholder until an
+    /// authenticated MSL search exists).</summary>
     public async Task<IReadOnlyList<ProviderSearchHit>> SearchAsync(string query, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(query)) return Array.Empty<ProviderSearchHit>();
+        var q = query.Trim();
         var all = await GetRecommendedAsync(ct).ConfigureAwait(false);
-        return all.Where(h => h.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+        return all.Where(h =>
+            h.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+            (h.ExtraText ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     /// <summary>Public Netflix Tudum Top-10 pages (no login): each card has

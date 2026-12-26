@@ -1262,6 +1262,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
   unbuildable. Disney+ feed cap raised (follow up to 8 collection pages):
   live `GetRecommendedAsync` → **120 hits in 0.8 s** (was 60).
 
+## Round 63 — Prime season titles; Netflix ExtraText search
+
+* `GetContentAsync` now restores `· Season N` from the detail page's
+  `seasonNumber` (lost when `parentTitle` overrode the `<title>`): live
+  "Reacher · Season 4", "Neagley · Season 1".
+* Netflix `SearchAsync` matches `ExtraText` (year/rating) as well as Title:
+  live search "2026" → 5 hits.
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel
