@@ -50,7 +50,7 @@ var sw = System.Diagnostics.Stopwatch.StartNew();
 var hits = await provider.GetRecommendedAsync(CancellationToken.None);
 sw.Stop();
 Console.WriteLine($"GetRecommendedAsync -> {hits.Count} hits in {sw.Elapsed.TotalSeconds:F1}s");
-foreach (var h in hits.Take(10))
+foreach (var h in hits.Take(22))
     Console.WriteLine($"  {h.ItemId} | {h.Title} | {h.DurationText ?? "-"} | {h.ExtraText ?? "-"} | thumb={(!string.IsNullOrEmpty(h.ThumbnailUrl))}");
 
 foreach (var h in hits.Take(2))
