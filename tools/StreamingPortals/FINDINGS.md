@@ -1262,6 +1262,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
   unbuildable. Disney+ feed cap raised (follow up to 8 collection pages):
   live `GetRecommendedAsync` → **120 hits in 0.8 s** (was 60).
 
+## Round 64 — Netflix runtimes from the Top-10 table
+
+* `top10Video.runtimeSeconds` is usually null, so Netflix hits showed no
+  duration. The Tudum Top-10 table carries per-title runtimes (`h:mm`);
+  `ParseTableRuntimes` maps them by title into `DurationText` and the cached
+  `LengthSeconds`. Live: Bad Day 1:43, Guarding Stars 1:50; details now
+  report len=6180 s.
+
 ## Round 63 — Prime season titles; Netflix ExtraText search
 
 * `GetContentAsync` now restores `· Season N` from the detail page's

@@ -95,6 +95,29 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
             (h.ExtraText ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
+    /// <summary>Parse the Top-10 table rows (title button + runtime cell) into
+    /// a title → (duration text, seconds) lookup. The `top10Video` payload
+    /// usually has `runtimeSeconds: null`, so the table is the only runtime
+    /// source. Table runtimes use h:mm ("1:43" = 1 h 43 min).</summary>
+    private static Dictionary<string, (string DurationText, long Seconds)> ParseTableRuntimes(string html)
+    {
+        var lookup = new Dictionary<string, (string, long)>(StringComparer.Ordinal);
+        foreach (Match row in Regex.Matches(html, "<tr[^>]*>([\\s\\S]*?)</tr>"))
+        {
+            var titleM = Regex.Match(row.Groups[1].Value, "<button>([^<]+)</button>");
+            var rtM = Regex.Match(row.Groups[1].Value, "data-uia=\"top10-table-row-runtime\"[^>]*>([^<]+)<");
+            if (!titleM.Success || !rtM.Success) continue;
+            var title = WebUtility.HtmlDecode(titleM.Groups[1].Value.Trim());
+            var rt = rtM.Groups[1].Value.Trim();
+            var parts = rt.Split(':');
+            long seconds = 0;
+            if (parts.Length == 2 && long.TryParse(parts[0], out var h) && long.TryParse(parts[1], out var m))
+                seconds = h * 3600 + m * 60;
+            if (!string.IsNullOrEmpty(title) && seconds > 0) lookup[title] = (rt, seconds);
+        }
+        return lookup;
+    }
+
     /// <summary>Public Netflix Tudum Top-10 pages (no login): each card has
     /// &lt;use href="#top10-num-NN"&gt; (rank), an img whose alt is the title, and a
     /// play-on-netflix link with the real watch id. The embedded `top10Video`
@@ -123,6 +146,7 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
                 if (!resp.IsSuccessStatusCode) continue;
                 var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 var meta = ParseTop10VideoLookup(html);
+                var tableRuntimes = ParseTableRuntimes(html);
                 foreach (Match m in Regex.Matches(html, "#top10-num-(\\d+)"))
                 {
                     var start = m.Index;
@@ -148,6 +172,13 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
                         if (mm.Year is not null) parts.Add(mm.Year.Value.ToString());
                         if (!string.IsNullOrEmpty(mm.Rating)) parts.Add(mm.Rating);
                         extra = string.Join(" · ", parts);
+                    }
+                    // The table carries runtimes the top10Video payload omits.
+                    if (duration is null && tableRuntimes.TryGetValue(title, out var tr))
+                    {
+                        duration = tr.DurationText;
+                        if (cached is not null && cached.RuntimeSeconds == 0)
+                            cached = cached with { RuntimeSeconds = tr.Seconds };
                     }
                     lock (_feedCache) _feedCache[id] = cached ?? new FeedMeta(title, null, 0, null, null, label + rank);
                     list.Add(new ProviderSearchHit(
