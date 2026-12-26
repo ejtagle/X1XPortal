@@ -1159,3 +1159,18 @@ From the extracted DSS config (`services.explore` / `services.content`):
   from the homepage alone). `GetRecommendedAsync` now collects the first 4
   page URLs from the homepage stitch and follows them (deduped, cap 60).
   Live: 60 hits (was 29), first hit details work (synopsis + runtime).
+
+## Round 53 — Netflix RSA MSL handshake: faithful port, server rejects RSA
+
+* Compared the C# `MslTvHandshake`/`MslMessage` against the Lealdream/MSL
+  Python reference (`modules/msl/tv.py`, `base.py`): body structure, RSA
+  JWK_RSA keyrequest, headers, and ESN format all match. One divergence
+  fixed: `GenerateHeaderData` now uses the TV language list
+  `["en-US", "en-PH", "en"]`.
+* Live test with a tv_otp-format ESN (random sid + 64-char suffix), with and
+  without the `nfvdid` cookie from the ninja config fetch: **HTTP 400** in
+  both cases. The Python reference's RSA fallback (cdm=None) **also returns
+  HTTP 400 live** — the server now requires the Widevine handshake (as
+  `tv_otp.py` uses, with a `.wvd`). The 400 is server-side, not a C# bug;
+  Netflix QR login remains blocked on a Widevine device identity (see Round
+  44 `.wvd` extraction negative result).

@@ -26,7 +26,8 @@ public static class MslMessage
             ["capabilities"] = new Dictionary<string, object?>
             {
                 ["compressionalgos"] = new[] { "GZIP" },
-                ["languages"] = new[] { "en-US", "en" },
+                // TV-specific language list (tv.py generate_msg_header).
+                ["languages"] = new[] { "en-US", "en-PH", "en" },
                 ["encoderformats"] = new[] { "JSON" },
             },
             ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
