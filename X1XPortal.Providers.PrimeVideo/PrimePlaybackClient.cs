@@ -100,8 +100,16 @@ public static class PrimePlaybackClient
         return (result, protocol);
     }
 
-    /// <summary>base64 Widevine license string from a GetWidevineLicense response.</summary>
-    public static string? ParseLicense(JsonElement root) => Str(root, "widevineLicense");
+    /// <summary>base64 Widevine license string from a GetWidevineLicense
+    /// response: `widevineLicense` may be a plain string or an object with a
+    /// `license` member (both shapes occur in the AMZN reference).</summary>
+    public static string? ParseLicense(JsonElement root)
+    {
+        if (!root.TryGetProperty("widevineLicense", out var v)) return null;
+        if (v.ValueKind == JsonValueKind.String) return v.GetString();
+        if (v.ValueKind == JsonValueKind.Object) return Str(v, "license");
+        return null;
+    }
 
     // ── Request builders (pure, fixture-tested) ──
 

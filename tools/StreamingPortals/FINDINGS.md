@@ -1133,3 +1133,20 @@ From the extracted DSS config (`services.explore` / `services.content`):
   in and the manifest fetch succeeds. `StartPlaybackAsync` still pending the
   DASH-CDM proxy (FlowDashCdm pattern) — next slice. Verified offline:
   `tools/PrimeTest --fixtures` **21/21 checks pass**.
+
+## Round 51 — Prime Video DASH-CDM proxy (`PrimeDashCdm`)
+
+* Adapted the proven `FlowDashCdm` stack (MPD parsing, tenc/senc handling,
+  CENC segment decryption, loopback clear-manifest server) into
+  `PrimeDashCdm` — decryption logic verbatim; Prime-specific parts are the
+  resolve/license glue: `PrimePlaybackSource` (titleId, manifestUrl, envelope,
+  Download + FetchLicense delegates) and a Prime `ResolveAsync` that runs the
+  CDM Challenge/Update loop against `GetWidevineLicense` (JSON body via
+  `PrimePlaybackClient.BuildLicensePayload`, `widevineLicense` string or
+  `{license}` dict via `ParseLicense`).
+* `PrimeVideoProvider.StartPlaybackAsync` parses the quality Payload from
+  `GetContentAsync`, builds download/license delegates, resolves through
+  `PrimeDashCdm` and returns the loopback session. `ParseLicense` hardened for
+  the dict form. End-to-end playback still needs a Prime account to verify
+  live (no test credentials); fixture checks + the inherited decryption stack
+  are the verification this round.

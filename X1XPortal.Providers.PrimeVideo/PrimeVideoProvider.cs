@@ -483,10 +483,59 @@ public sealed class PrimeVideoProvider : IPlayableContentProvider, IRecommendedC
         return hours * 3600 + mins * 60;
     }
 
-    public Task<ProviderPlaybackSession?> StartPlaybackAsync(
+    public async Task<ProviderPlaybackSession?> StartPlaybackAsync(
         string itemId, ProviderQualityOption quality, ProviderAudioOption? audio,
-        ProviderSubtitleOption? subtitle, CancellationToken ct) =>
-        Task.FromResult<ProviderPlaybackSession?>(null);
+        ProviderSubtitleOption? subtitle, CancellationToken ct)
+    {
+        // Playback needs the QR bearer + a manifest fetched in GetContentAsync
+        // (quality.Payload = {titleId, manifestUrl, envelope, protocol}).
+        if (string.IsNullOrEmpty(_bearer) || string.IsNullOrEmpty(quality.Payload)) return null;
+        JsonDocument? doc;
+        try { doc = JsonDocument.Parse(quality.Payload); } catch { return null; }
+        using (doc)
+        {
+            var manifestUrl = Str(doc.RootElement, "manifestUrl");
+            var envelope = Str(doc.RootElement, "envelope");
+            if (string.IsNullOrEmpty(manifestUrl) || string.IsNullOrEmpty(envelope)) return null;
+
+            async Task<byte[]> Download(string url, CancellationToken c)
+            {
+                using var http = MakeHttp();
+                using var resp = await http.GetAsync(url, c).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadAsByteArrayAsync(c).ConfigureAwait(false);
+            }
+            async Task<byte[]?> FetchLicense(byte[] challenge, string? kidHex, CancellationToken c)
+            {
+                try
+                {
+                    using var http = MakeHttp();
+                    var url = $"https://{PrimePlaybackClient.ManifestHostUs}/playback/drm-vod/GetWidevineLicense" +
+                              $"?deviceID={DeviceId}&deviceTypeID={Device["device_type"]}&firmware=1" +
+                              $"&marketplaceID={PrimePlaybackClient.MarketplaceUs}&titleId={Uri.EscapeDataString(itemId)}&uxLocale=en_US";
+                    using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                    {
+                        Content = new StringContent(
+                            PrimePlaybackClient.BuildLicensePayload(envelope, Convert.ToBase64String(challenge), kidHex)
+                                .ToJsonString(), Encoding.UTF8, "application/json"),
+                    };
+                    req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _bearer);
+                    using var resp = await http.SendAsync(req, c).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode) return null;
+                    var lic = PrimePlaybackClient.ParseLicense(
+                        JsonDocument.Parse(await resp.Content.ReadAsStringAsync(c).ConfigureAwait(false)).RootElement);
+                    return lic is null ? null : Convert.FromBase64String(lic);
+                }
+                catch { return null; }
+            }
+
+            var maxHeight = quality.Height > 0 ? quality.Height : 1080;
+            var source = new PrimeDashCdm.PrimePlaybackSource(itemId, manifestUrl, envelope, Download, FetchLicense);
+            var resolved = await PrimeDashCdm.ResolveAsync(source, maxHeight, ct).ConfigureAwait(false);
+            if (resolved is null) return null;
+            return PrimeDashCdm.Start(resolved);
+        }
+    }
 
     public void Dispose() { }
 }
