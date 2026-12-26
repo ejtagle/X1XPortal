@@ -1,9 +1,32 @@
 // ProtonTest — offline verification for the Proton VPN WireGuard/crypto helpers.
 //   dotnet run --project tools\ProtonTest -c Release
+//   dotnet run --project tools\ProtonTest -c Release --qr   (live QR fork start/poll)
 // Checks: Ed25519->X25519 derivation against an independent Python vector,
 // generated key PEM shape, clamping, wg-quick config text, QR payload format.
 using System.Security.Cryptography;
+using X1XPortalClient.Abstractions;
 using X1XPortalClient.Socks5Plugins;
+
+if (args.Length > 0 && args[0] == "--qr")
+{
+    using var provider = new ProtonVpnSocks5Provider();
+    Console.WriteLine("StartQrLoginAsync ...");
+    var start = await provider.StartQrLoginAsync(CancellationToken.None);
+    if (start is null)
+    {
+        Console.WriteLine("FAIL: StartQrLoginAsync returned null");
+        return 1;
+    }
+    Console.WriteLine($"PASS start: DisplayCode={start.DisplayCode} ExpiresAt={start.ExpiresAt:o}");
+    Console.WriteLine($"PASS payload: {start.Payload}");
+    Console.WriteLine($"PASS instructions: {start.Instructions}");
+    Console.WriteLine($"PASS loginId (selector) len={start.LoginId.Length}");
+    Console.WriteLine("\nPollQrLoginAsync (expect Pending while unapproved) ...");
+    var result = await provider.PollQrLoginAsync(start.LoginId, CancellationToken.None);
+    Console.WriteLine($"poll result: {result.State} {result.Message ?? ""}");
+    Console.WriteLine(result.State == QrLoginState.Pending ? "PASS poll pending" : $"note: poll state = {result.State}");
+    return 0;
+}
 
 int failures = 0;
 void Check(string name, bool ok, string detail = "")

@@ -1183,3 +1183,14 @@ From the extracted DSS config (`services.explore` / `services.content`):
   (was 79) in 5.0 s. Netflix TV `top10Video` carries no extra fields
   (parentShow/number/maturityRating absent), so the Netflix feed is already
   maximal from the Tudum pages.
+
+## Round 55 — ProtonVPN QR login: fork start verified live
+
+* `ProtonTest --qr` live run: `GET /auth/v4/sessions/forks` returns a real
+  user code (e.g. `HBXFCNXK`), selector (32 chars), and the provider builds
+  the correct payload `https://account.proton.me/vpn/tv/code/<code>?clientId=android_tv-vpn&source=apk`;
+  `PollQrLoginAsync` correctly returns `Pending` (HTTP 422) while unapproved.
+  The raw fork response has only `Code`/`Selector`/`UserCode` — no expiry
+  field, so the hardcoded 10-minute `ExpiresAt` stands. This is the first
+  live end-to-end QR verification (approval + refresh/logicals/certificate
+  still need a Proton account).
