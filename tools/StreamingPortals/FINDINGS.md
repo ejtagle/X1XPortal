@@ -1080,3 +1080,11 @@ From the extracted DSS config (`services.explore` / `services.content`):
   len=8054 s, Dune Part Two (Denis Villeneuve) len=8922 s, Reacher (series)
   len=0 with synopsis + directors. Playback renditions still not wired
   (anonymous `GetVodPlaybackResources` needs the QR bearer).
+
+## Round 47 — Disney+ series posters
+
+* Search-hit `image.tile` nests under `"video"` for movies but `"series"` for
+  series (and adds ratios `1.0`/`0.75`), so series hits got no poster. Poster
+  extraction generalized into `FirstTileUrl` (ratios `0.67, 1.33, 1.0, 0.75,
+  1.78`; kind `video` then `series`). Live: Loki / Moon Knight / The
+  Mandalorian series hits now carry `ThumbnailUrl`.

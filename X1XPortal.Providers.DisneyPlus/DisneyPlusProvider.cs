@@ -342,22 +342,7 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
                             if (!string.IsNullOrEmpty(rating)) parts.Add(rating);
                             if (!string.IsNullOrEmpty(format)) parts.Add(format);
                             var extra = parts.Count > 0 ? string.Join(" · ", parts) : (kindLabel ?? "");
-                            string? poster = null;
-                            if (hit.TryGetProperty("image", out var img) &&
-                                img.TryGetProperty("tile", out var tile) && tile.ValueKind == JsonValueKind.Object)
-                            {
-                                foreach (var ratio in new[] { "0.67", "1.78", "1.33" })
-                                {
-                                    if (!tile.TryGetProperty(ratio, out var r)) continue;
-                                    if (r.TryGetProperty("video", out var v) &&
-                                        v.TryGetProperty("default", out var d) &&
-                                        d.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
-                                    {
-                                        poster = u.GetString();
-                                        break;
-                                    }
-                                }
-                            }
+                            string? poster = FirstTileUrl(hit.TryGetProperty("image", out var img) ? img : default);
                             list.Add(new ProviderSearchHit(
                                 ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
                                 ItemId: "entity-" + id, Title: title, Subtitle: null,
@@ -374,6 +359,27 @@ public sealed class DisneyPlusProvider : IPlayableContentProvider, IRecommendedC
         catch { }
         var all = await GetRecommendedAsync(ct).ConfigureAwait(false);
         return all.Where(h => h.Title.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>First usable `image.tile` URL. Movies nest under "video",
+    /// series under "series"; ratios are tried portrait-first.</summary>
+    private static string? FirstTileUrl(JsonElement image)
+    {
+        if (image.ValueKind != JsonValueKind.Object ||
+            !image.TryGetProperty("tile", out var tile) || tile.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (var ratio in new[] { "0.67", "1.33", "1.0", "0.75", "1.78" })
+        {
+            if (!tile.TryGetProperty(ratio, out var r)) continue;
+            foreach (var kind in new[] { "video", "series" })
+            {
+                if (r.TryGetProperty(kind, out var k) && k.TryGetProperty("default", out var d) &&
+                    d.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrEmpty(u.GetString()))
+                    return u.GetString();
+            }
+        }
+        return null;
     }
 
     private static JsonElement? FindHero(JsonElement e)
