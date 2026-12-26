@@ -1088,3 +1088,17 @@ From the extracted DSS config (`services.explore` / `services.content`):
   extraction generalized into `FirstTileUrl` (ratios `0.67, 1.33, 1.0, 0.75,
   1.78`; kind `video` then `series`). Live: Loki / Moon Knight / The
   Mandalorian series hits now carry `ThumbnailUrl`.
+
+## Round 48 — Netflix Tudum feed: real watch ids, synopses, details
+
+* Each Tudum card has a `play-on-netflix-link` (`/watch/<id>`) and the page
+  embeds `top10Video` JSON (`title`, `videoId`, `shortSynopsis`,
+  `runtimeSeconds` (usually null), `releaseYear`, `maturityRating`).
+  `GetRecommendedAsync` now uses the real watch id as ItemId (synthetic
+  `tudum-*` only as fallback), enriches ExtraText with year/rating, and caches
+  details for `GetContentAsync` (title, synopsis, runtime).
+* Feed cached for 10 minutes so `SearchAsync` reuses the just-fetched pages
+  (un-cached re-fetch intermittently returned 0 hits on transient failures).
+* Live verification via new `tools/NetflixTest` harness: 19 hits with real ids
+  (e.g. `81749470` Guarding Stars), synopses via GetContentAsync, stable
+  `SearchAsync("Guarding")` → 1 hit. Playback still unwired (needs MSL).

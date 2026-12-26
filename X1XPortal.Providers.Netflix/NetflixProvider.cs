@@ -34,6 +34,51 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
     private ProxyConfig? _proxy;
     public void SetProxy(ProxyConfig? proxy) => _proxy = proxy;
 
+    /// <summary>Details parsed from the Tudum `top10Video` payload, keyed by
+    /// ItemId (the real Netflix watch id when available).</summary>
+    private sealed record FeedMeta(string Title, string? Synopsis, long RuntimeSeconds, int? Year, string? Rating, string Label);
+    private readonly Dictionary<string, FeedMeta> _feedCache = new(StringComparer.Ordinal);
+
+    /// <summary>Last fetched feed (10-minute TTL) so SearchAsync reuses it
+    /// instead of re-scraping both Tudum pages on every query.</summary>
+    private readonly object _feedGate = new();
+    private IReadOnlyList<ProviderSearchHit> _lastFeed = Array.Empty<ProviderSearchHit>();
+    private DateTimeOffset _lastFeedAt = DateTimeOffset.MinValue;
+
+    private static string? UnescapeJsonString(string raw)
+    {
+        try { return System.Text.Json.JsonSerializer.Deserialize<string>("\"" + raw + "\""); }
+        catch { return raw; }
+    }
+
+    /// <summary>Parse the embedded `top10Video` objects (title, videoId,
+    /// shortSynopsis, runtimeSeconds, releaseYear, maturityRating) into a
+    /// lookup by videoId. The card HTML only carries rank/title/thumbnail.</summary>
+    private static Dictionary<int, FeedMeta> ParseTop10VideoLookup(string html)
+    {
+        var lookup = new Dictionary<int, FeedMeta>();
+        foreach (Match m in Regex.Matches(html, "\"top10Video\":\\{([^}]*)\\}"))
+        {
+            var block = m.Groups[1].Value;
+            var idm = Regex.Match(block, "\"videoId\":(\\d+)");
+            if (!idm.Success) continue;
+            var id = int.Parse(idm.Groups[1].Value);
+            var title = Regex.Match(block, "\"title\":\"((?:[^\"\\\\]|\\\\.)*)\"");
+            var syn = Regex.Match(block, "\"shortSynopsis\":\"((?:[^\"\\\\]|\\\\.)*)\"");
+            var rt = Regex.Match(block, "\"runtimeSeconds\":(\\d+)");
+            var yr = Regex.Match(block, "\"releaseYear\":(\\d+)");
+            var mr = Regex.Match(block, "\"maturityRating\":\"([^\"]*)\"");
+            lookup[id] = new FeedMeta(
+                Title: title.Success ? UnescapeJsonString(title.Groups[1].Value) ?? "" : "",
+                Synopsis: syn.Success ? UnescapeJsonString(syn.Groups[1].Value) : null,
+                RuntimeSeconds: rt.Success ? long.Parse(rt.Groups[1].Value) : 0,
+                Year: yr.Success ? int.Parse(yr.Groups[1].Value) : null,
+                Rating: mr.Success ? mr.Groups[1].Value : null,
+                Label: "");
+        }
+        return lookup;
+    }
+
     private HttpClient MakeHttp()
     {
         var h = ProxySupport.CreateClient(_proxy, c =>
@@ -54,12 +99,19 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
         return all.Where(h => h.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
-    /// <summary>Public Netflix Tudum Top-10 page (no login): each card has
-    /// &lt;use href="#top10-num-NN"&gt; (rank) followed by an img whose alt is the
-    /// title. Gives a minimal public "what's hot" feed; no Netflix title ids are
-    /// exposed there (ItemId is synthetic: tudum-top10-N).</summary>
+    /// <summary>Public Netflix Tudum Top-10 pages (no login): each card has
+    /// &lt;use href="#top10-num-NN"&gt; (rank), an img whose alt is the title, and a
+    /// play-on-netflix link with the real watch id. The embedded `top10Video`
+    /// payload adds synopsis, runtime, release year and maturity rating.
+    /// ItemId is the real Netflix watch id when available, else synthetic
+    /// `tudum-movies-N` / `tudum-tv-N`.</summary>
     public async Task<IReadOnlyList<ProviderSearchHit>> GetRecommendedAsync(CancellationToken ct)
     {
+        lock (_feedGate)
+        {
+            if (_lastFeed.Count > 0 && DateTimeOffset.UtcNow - _lastFeedAt < TimeSpan.FromMinutes(10))
+                return _lastFeed;
+        }
         var list = new List<ProviderSearchHit>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
@@ -74,6 +126,7 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
                 using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
                 if (!resp.IsSuccessStatusCode) continue;
                 var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var meta = ParseTop10VideoLookup(html);
                 foreach (Match m in Regex.Matches(html, "#top10-num-(\\d+)"))
                 {
                     var start = m.Index;
@@ -82,23 +135,55 @@ public sealed class NetflixProvider : IPlayableContentProvider, IRecommendedCont
                     if (!am.Success) continue;
                     var title = WebUtility.HtmlDecode(am.Groups[1].Value);
                     var rank = m.Groups[1].Value;
-                    var id = prefix + rank;
+                    var wm = Regex.Match(slice, "/watch/(\\d+)");
+                    var watchId = wm.Success ? wm.Groups[1].Value : null;
+                    var id = watchId ?? prefix + rank;
                     if (title.Length == 0 || !seen.Add(id)) continue;
                     var sm = Regex.Match(slice, "<img[^>]+src=\"([^\"]+)\"");
                     var thumb = sm.Success ? WebUtility.HtmlDecode(sm.Groups[1].Value) : null;
+                    string? duration = null, extra = label + rank;
+                    FeedMeta? cached = null;
+                    if (watchId is not null && int.TryParse(watchId, out var wid) && meta.TryGetValue(wid, out var mm))
+                    {
+                        cached = mm with { Label = label + rank };
+                        if (mm.RuntimeSeconds > 0)
+                            duration = TimeSpan.FromSeconds(mm.RuntimeSeconds).ToString(@"h\:mm");
+                        var parts = new List<string> { extra };
+                        if (mm.Year is not null) parts.Add(mm.Year.Value.ToString());
+                        if (!string.IsNullOrEmpty(mm.Rating)) parts.Add(mm.Rating);
+                        extra = string.Join(" · ", parts);
+                    }
+                    lock (_feedCache) _feedCache[id] = cached ?? new FeedMeta(title, null, 0, null, null, label + rank);
                     list.Add(new ProviderSearchHit(
                         ProviderId: Id, ProviderName: DisplayName, Kind: ProviderSearchKind.Vod,
                         ItemId: id, Title: title, Subtitle: null,
-                        DurationText: null, ExtraText: label + rank, ThumbnailUrl: thumb));
+                        DurationText: duration, ExtraText: extra, ThumbnailUrl: thumb));
                 }
             }
         }
         catch { }
+        lock (_feedGate)
+        {
+            if (list.Count > 0) { _lastFeed = list; _lastFeedAt = DateTimeOffset.UtcNow; }
+        }
         return list;
     }
 
-    public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct) =>
-        Task.FromResult<ProviderContentDetails?>(null);
+    public Task<ProviderContentDetails?> GetContentAsync(string itemId, CancellationToken ct)
+    {
+        lock (_feedCache)
+        {
+            if (_feedCache.TryGetValue(itemId, out var meta))
+                return Task.FromResult<ProviderContentDetails?>(new ProviderContentDetails(
+                    Title: meta.Title, Author: null, LengthSeconds: meta.RuntimeSeconds,
+                    IsLive: false, Description: meta.Synopsis,
+                    Qualities: Array.Empty<ProviderQualityOption>(),
+                    Audios: Array.Empty<ProviderAudioOption>(),
+                    Subtitles: Array.Empty<ProviderSubtitleOption>(),
+                    SkipSegments: Array.Empty<ProviderSkipSegment>()));
+        }
+        return Task.FromResult<ProviderContentDetails?>(null);
+    }
 
     public Task<ProviderPlaybackSession?> StartPlaybackAsync(
         string itemId, ProviderQualityOption quality, ProviderAudioOption? audio,
