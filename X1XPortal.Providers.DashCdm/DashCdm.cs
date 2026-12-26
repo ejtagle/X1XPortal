@@ -6,8 +6,12 @@
 // PrimeDashCdm shares this copy now.
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using X1XPortalClient.Abstractions;
 
 namespace X1XPortalClient.DashCdm;
 
@@ -310,4 +314,336 @@ public static class DashInit
         return -1;
     }
 
+}
+
+/// <summary>One resolved plan: the selected video/audio tracks and the
+/// synthesized clear manifest.</summary>
+public sealed record DashPlan(
+    IReadOnlyList<DashTrackPlan> Tracks,
+    IReadOnlyList<DashTrackPlan> AudioTracks,
+    int SelectedAudioIndex,
+    string SynthesizedMpd);
+
+/// <summary>Everything resolved for one playback (shared by the provider CDM
+/// stacks): clear inits, the licensed CDM, and a download delegate for
+/// segments.</summary>
+public sealed record DashResolved(
+    DashPlan Plan,
+    byte[] VideoInitClear,
+    IReadOnlyDictionary<int, byte[]> AudioInitClear,
+    IWidevineCdm Cdm,
+    string? SubtitlePath,
+    Func<string, CancellationToken, Task<byte[]>> Download);
+
+public sealed class DashLoopbackServer : IAsyncDisposable
+{
+    private readonly DashResolved _resolved;
+    private readonly TcpListener _listener;
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _acceptLoop;
+    private readonly object _decryptGate = new();
+    private readonly Dictionary<int, long> _nextSample = new();
+
+    public int Port { get; }
+    public string BaseUrl => $"http://127.0.0.1:{Port}";
+
+    public DashLoopbackServer(DashResolved resolved)
+    {
+        _resolved = resolved;
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        Port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        _listener = new TcpListener(IPAddress.Loopback, Port);
+    }
+
+    public void Start()
+    {
+        _listener.Start();
+        _acceptLoop = Task.Run(() => AcceptLoopAsync(_cts.Token));
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false); }
+            catch { break; }
+            _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient tcp, CancellationToken ct)
+    {
+        try
+        {
+            using (tcp)
+            {
+                var stream = tcp.GetStream();
+                var head = new List<byte>(512);
+                var buf = new byte[512];
+                while (true)
+                {
+                    var n = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
+                    if (n <= 0) return;
+                    head.AddRange(buf.AsSpan(0, n));
+                    if (head.Count >= 4 && head[^4] == 13 && head[^3] == 10 && head[^2] == 13 && head[^1] == 10) break;
+                    if (head.Count > 32 * 1024) return;
+                }
+                var request = Encoding.ASCII.GetString(head.ToArray());
+                var line1 = request.Split("\r\n", StringSplitOptions.None)[0];
+                var parts = line1.Split(' ');
+                if (parts.Length < 2) return;
+                var path = parts[1];
+
+                if (path.StartsWith("/manifest.mpd", StringComparison.Ordinal))
+                {
+                    await WriteResponseAsync(stream, "application/dash+xml",
+                        Encoding.UTF8.GetBytes(_resolved.Plan.SynthesizedMpd), ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var segM = Regex.Match(path, "^/t/(\\d+)(?:/(init|(\\d+)))?");
+                if (!segM.Success) { await WriteResponseAsync(stream, "text/plain", Array.Empty<byte>(), ct).ConfigureAwait(false); return; }
+                var idx = int.Parse(segM.Groups[1].Value, CultureInfo.InvariantCulture);
+
+                DashTrackPlan? plan;
+                if (idx == 0) plan = _resolved.Plan.Tracks.Count > 0 ? _resolved.Plan.Tracks[0] : null;
+                else
+                {
+                    var ai = idx - 1;
+                    plan = ai >= 0 && ai < _resolved.Plan.AudioTracks.Count ? _resolved.Plan.AudioTracks[ai] : null;
+                }
+                if (plan is null) { await WriteResponseAsync(stream, "text/plain", Array.Empty<byte>(), ct).ConfigureAwait(false); return; }
+
+                if (segM.Groups[2].Value == "init")
+                {
+                    byte[] initClear;
+                    if (idx == 0) initClear = _resolved.VideoInitClear;
+                    else if (_resolved.AudioInitClear.TryGetValue(idx - 1, out var ic)) initClear = ic;
+                    else { await WriteResponseAsync(stream, "text/plain", Array.Empty<byte>(), ct).ConfigureAwait(false); return; }
+                    await WriteResponseAsync(stream, "video/mp4", initClear, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                if (long.TryParse(segM.Groups[3].Value, out var number))
+                {
+                    var segBytes = await FetchAndDecryptAsync(idx, plan, number, ct).ConfigureAwait(false);
+                    await WriteResponseAsync(stream, "video/mp4", segBytes, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                await WriteResponseAsync(stream, "text/plain", Array.Empty<byte>(), ct).ConfigureAwait(false);
+            }
+        }
+        catch { /* player disconnected */ }
+    }
+
+    private async Task<byte[]> FetchAndDecryptAsync(int idx, DashTrackPlan plan, long number, CancellationToken ct)
+    {
+        var url = plan.MediaTemplate
+            .Replace("$Number%09d$", number.ToString().PadLeft(9, '0'))
+            .Replace("$Number$", number.ToString(CultureInfo.InvariantCulture));
+        if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            var baseUrl = _resolved.Plan.Tracks.Count > 0 ? _resolved.Plan.Tracks[0].InitUrl : _resolved.Plan.AudioTracks[0].InitUrl;
+            url = new Uri(new Uri(baseUrl), url).ToString();
+        }
+        var data = await _resolved.Download(url, ct).ConfigureAwait(false);
+
+        lock (_decryptGate)
+        {
+            DecryptSegment(data, idx, plan, number);
+        }
+        return data;
+    }
+
+    /// <summary>Decrypt every CENC sample of one segment in place.</summary>
+    private void DecryptSegment(byte[] data, int idx, DashTrackPlan plan, long number)
+    {
+        var moof = FindBox(data, 0, data.Length, "moof");
+        if (moof < 0) return;
+        var moofSize = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(moof, 4));
+        var mdat = FindBox(data, moof + moofSize, data.Length, "mdat");
+        if (mdat < 0) return;
+        var mdatData = mdat + 8;
+        var mdatPayload = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(mdat, 4)) - 8;
+
+        var key = idx;
+        if (!_nextSample.TryGetValue(key, out var baseNumber)) baseNumber = plan.StartNumber;
+
+        var off = moof + 8;
+        var moofEnd = moof + moofSize;
+        var samplesThisSegment = 0;
+        while (off + 8 <= moofEnd)
+        {
+            var size = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(off, 4));
+            var type = Encoding.ASCII.GetString(data, off + 4, 4);
+            if (size < 8 || off + size > moofEnd) break;
+            if (type == "traf")
+            {
+                var n = DecryptTraf(data, off + 8, off + size, mdatData, mdatPayload, baseNumber, plan);
+                if (n > 0) samplesThisSegment = n;
+            }
+            off += size;
+        }
+
+        _nextSample[key] = baseNumber + Math.Max(samplesThisSegment, 1);
+    }
+
+    private int DecryptTraf(byte[] data, int start, int end, int mdatData, int mdatPayload, long sampleBase, DashTrackPlan plan)
+    {
+        var trunOff = -1; var sencOff = -1;
+        var off = start;
+        while (off + 8 <= end)
+        {
+            var size = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(off, 4));
+            var type = Encoding.ASCII.GetString(data, off + 4, 4);
+            if (size < 8 || off + size > end) break;
+            if (type == "trun") trunOff = off;
+            if (type == "senc") sencOff = off;
+            off += size;
+        }
+        if (trunOff < 0) return 0;
+
+        var flags = (data[trunOff + 9] << 16) | (data[trunOff + 10] << 8) | data[trunOff + 11];
+        var trunEnd = trunOff + (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(trunOff, 4));
+
+        // Try both trun field sizings and accept the one that validates.
+        List<int>? sampleSizes = null;
+        foreach (var v in new[] { 0, 1 })
+        {
+            var p = trunOff + 12;
+            if (p + 4 > trunEnd) continue;
+            var trunCount = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(p, 4)); p += 4;
+            if (trunCount <= 0 || trunCount > 100000) continue;
+            if ((flags & 0x1) != 0) p += v == 0 ? 4 : 8;   // data-offset
+            if ((flags & 0x4) != 0) p += 4;                 // first-sample-flags
+            var sizes = new List<int>(trunCount);
+            var ok = true;
+            for (var i = 0; i < trunCount; i++)
+            {
+                if ((flags & 0x100) != 0) { if (p + 4 > trunEnd) { ok = false; break; } p += 4; }
+                if ((flags & 0x200) != 0) { if (p + 4 > trunEnd) { ok = false; break; } sizes.Add((int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(p, 4))); p += 4; }
+                if ((flags & 0x400) != 0) { if (p + 4 > trunEnd) { ok = false; break; } p += 4; }
+                if ((flags & 0x800) != 0) { if (p + (v == 0 ? 4 : 8) > trunEnd) { ok = false; break; } p += v == 0 ? 4 : 8; }
+            }
+            if (!ok) continue;
+            var sum = 0L; foreach (var s in sizes) sum += s;
+            if (p == trunEnd && sum == mdatPayload && sizes.Count == trunCount)
+            { sampleSizes = sizes; break; }
+        }
+        if (sampleSizes is null) return 0;
+        var sampleCount = sampleSizes.Count;
+
+        // Parse a standard senc: sample_count(4) + per-sample
+        // [subsample_count(2) + n*(clear(4)+enc(4))]. Accept it only when
+        // every sample's encrypted span is a non-zero multiple of 16 and the
+        // encrypted bytes sum exactly to the trun sample size; anything else
+        // falls back to whole-sample CTR.
+        var sencSubs = new List<List<CencSubsample>>(sampleCount);
+        var sencValid = false;
+        if (sencOff >= 0)
+        {
+            var sencSize = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sencOff, 4));
+            var sencEnd = sencOff + sencSize;
+            var sp = sencOff + 12;
+            if (sencOff + 12 <= sencEnd)
+            {
+                var sencCount = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sp, 4)); sp += 4;
+                if (sencCount == sampleCount)
+                {
+                    var parsed = 0;
+                    for (var i = 0; i < sencCount; i++)
+                    {
+                        if (sp + 2 > sencEnd) break;
+                        var subCount = (int)BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(sp, 2)); sp += 2;
+                        var subs = new List<CencSubsample>(subCount);
+                        var encSum = 0L;
+                        for (var j = 0; j < subCount; j++)
+                        {
+                            if (sp + 8 > sencEnd) break;
+                            var clearLen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sp, 4)); sp += 4;
+                            var encLen = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(sp, 4)); sp += 4;
+                            encSum += encLen;
+                            if (encLen > 0 && encLen % 16 != 0) { encSum = -1; break; }
+                            subs.Add(new CencSubsample(clearLen, encLen));
+                        }
+                        if (encSum <= 0 || encSum != sampleSizes[i]) break;
+                        sencSubs.Add(subs);
+                        parsed++;
+                    }
+                    sencValid = parsed == sampleCount;
+                }
+            }
+            if (!sencValid) sencSubs.Clear();
+        }
+
+        var kid = plan.Kid ?? Array.Empty<byte>();
+        var cursor = mdatData; // samples are contiguous in mdat (sizes sum to the payload)
+        for (var i = 0; i < sampleCount; i++)
+        {
+            var sampleSize = sampleSizes[i];
+            if (sampleSize <= 0) continue;
+            var subs = i < sencSubs.Count && sencSubs[i].Count > 0
+                ? sencSubs[i]
+                : new List<CencSubsample> { new(0, sampleSize) };
+            var sampleNo = sampleBase + i;
+            var iv = BuildIv(plan, sampleNo);
+            var sample = data.AsSpan(cursor, sampleSize);
+            try
+            {
+                var clear = _resolved.Cdm.Decrypt(sample, kid, iv, CollectionsMarshal.AsSpan(subs));
+                clear.CopyTo(data.AsMemory(cursor, sampleSize));
+            }
+            catch { /* leave the sample as-is; player will fail on it */ }
+            cursor += sampleSize;
+        }
+        return sampleCount;
+    }
+
+    /// <summary>Build the per-sample IV. CENC places the sample number in the
+    /// last 8 bytes of the counter block; a tenc constant IV (if any) forms the
+    /// leading bytes. perSampleIvSize == 0 means a constant IV for every sample.</summary>
+    private static byte[] BuildIv(DashTrackPlan plan, long sampleNo)
+    {
+        if (plan.PerSampleIvSize == 0 && plan.ConstantIv.Length > 0)
+            return plan.ConstantIv;
+        var iv = new byte[16];
+        if (plan.ConstantIv.Length > 0)
+            plan.ConstantIv.AsSpan(0, Math.Min(plan.ConstantIv.Length, 8)).CopyTo(iv);
+        BinaryPrimitives.WriteInt64BigEndian(iv.AsSpan(8, 8), sampleNo);
+        return iv;
+    }
+
+    private static async Task WriteResponseAsync(NetworkStream stream, string contentType, byte[] body, CancellationToken ct)
+    {
+        var header = $"HTTP/1.1 200 OK\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        var headerBytes = Encoding.ASCII.GetBytes(header);
+        await stream.WriteAsync(headerBytes, ct).ConfigureAwait(false);
+        await stream.WriteAsync(body, ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private static int FindBox(byte[] data, int start, int end, string type)
+    {
+        for (var i = start; i + 8 <= end; i++)
+        {
+            if (!(data[i] == (byte)type[0] && data[i + 1] == (byte)type[1] && data[i + 2] == (byte)type[2] && data[i + 3] == (byte)type[3]))
+                continue;
+            var size = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(i - 4, 4));
+            if (size >= 8 && i - 4 + size <= end) return i - 4;
+        }
+        return -1;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        try { _listener.Stop(); } catch { }
+        if (_acceptLoop is not null) try { await _acceptLoop.ConfigureAwait(false); } catch { }
+        _cts.Dispose();
+        _resolved.Cdm.Dispose();
+    }
 }

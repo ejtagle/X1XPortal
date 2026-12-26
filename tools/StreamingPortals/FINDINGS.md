@@ -1246,6 +1246,16 @@ From the extracted DSS config (`services.explore` / `services.content`):
   live, Proton offline). The AMZN reference has no live-title handling, so
   Prime live playback stays unbuildable without a live manifest sample.
 
+## Round 61 — Loopback server also shared
+
+* `DashLoopbackServer` (accept loop, request handling, segment decrypt via
+  `DashResolved.Download`) extracted into `DashCdm` too, with `DashPlan` /
+  `DashResolved` records; Flow and Prime `Start`/`ResolveAsync` now build
+  `DashResolved` directly. Flow 522→~180 lines, Prime 500→~170 lines; full
+  client build clean (0 errors, 0 warnings), all harnesses pass. The DASH
+  playback stack is now one shared implementation with per-provider
+  resolve/license glue only.
+
 ## Round 56 — Shared `PortalHttp` helper (plugin deduplication)
 
 * Prime Video's public Live TV surfaces are all 404 (no public channel

@@ -206,7 +206,7 @@ public sealed class FlowProvider : IPlayableContentProvider, IAuthConfigurablePr
             var maxHeight = quality.Height > 0 ? quality.Height : 1080;
             var resolved = await FlowDashCdm.ResolveAsync(_client, source, maxHeight, subtitle, ct).ConfigureAwait(false);
             if (resolved is not null)
-                return FlowDashCdm.Start(_client, resolved);
+                return FlowDashCdm.Start(resolved);
             return new PlainSession(source.ContentUrl, "Flow · DASH");
         }
         catch { return null; }
