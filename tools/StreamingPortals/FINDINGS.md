@@ -1006,3 +1006,38 @@ From the extracted DSS config (`services.explore` / `services.content`):
   alt="<title>">` (title-art logo) — `GetRecommendedAsync` now sets
   `ProviderSearchHit.ThumbnailUrl` from that img src.
   Live: "Bad Day" → https://dnm.nflximg.net/api/v6/R1-E6Jq5Y2rzZ1FaopAPo_d57E0/…png?r=d9e.
+
+## Round 44 — Runtime `.wvd` extraction from Chrome Widevine: negative result
+
+* Built `tools/WvdExtract` (net8.0, refs Abstractions + WidevineForged): runs the
+  forged-CDM challenge/licence flow against `proxy.widevine.com` (tears PSSH),
+  saves every challenge/licence, then scans process memory. Verified live:
+  round 0 → `08 04`; round 1 → 716 B service cert (DrmCertificate type=3,
+  serial `1705b917…`, RSA-2048 public key, provider `license.widevine.com`);
+  round 2 → 1645 B licence, 9 keys, `platform_verification_status=5`.
+* `challenge_round1` (4268 B): `SignedMessage` type=1 with a **128-byte signature**
+  ⇒ the *device* key is **RSA-1024** (the 2048-bit moduli seen in memory are
+  Google's service certs, not the device key). The `LicenseRequest` carries a
+  privacy-encrypted `ClientIdentification` (3696 B AES-CBC, 256 B OAEP
+  `encrypted_privacy_key` under the service public key) — the plaintext
+  `client_id` is never left in memory (0 `3A 16 "license.widevine.com"` hits in
+  full dumps), and feeding an empty/bogus service-cert response to `Update` is
+  rejected (error 119) — no plaintext fallback.
+* Memory scans (early, late, and frozen `full_mem_*.bin` dumps of the whole
+  ~33 MB readable process) find **no** DER `RSAPublicKey` pairs and **no**
+  modulus limbs: signature-oracle scans over the entire dump (PSS-SHA1,
+  PSS-SHA256, PKCS#1 v1.5, LE+BE, limb-aligned) find **zero** device moduli.
+  The forged host's `CreateFileIO` returns null, so the CDM keeps its device
+  key in an opaque/protected form and never materialises `p`/`q`/`d` as
+  contiguous limbs in readable memory. A concurrent watcher thread reading
+  heap during `UpdateSession` crashes the process (0xC0000005) — unsafe.
+* Chrome's real `CdmStorage.db` has a single row (banggood.com, `common`, 60 B
+  metadata blob) — no key material.
+* Conclusion: `.wvd` extraction via memory scanning is **blocked** for this
+  CDM. Remaining avenues: implement a file-backed `CreateFileIO` +
+  `RequestStorageId` host so the CDM persists its device key, then inspect the
+  stored format (likely encrypted). Playback does not need a `.wvd` — the
+  forged CDM (`IWidevineCdm`) already does Challenge/Update/Decrypt natively.
+* Tool kept as diagnostics: `tools/WvdExtract/Program.cs` (flow + early/late
+  scans + full-memory dumps) and Python helpers (`parse_all.py`,
+  `scan_1024.py`, `find_modulus_oracle*.py`, `inspect_cdmstorage.py`).
