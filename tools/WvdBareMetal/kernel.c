@@ -290,6 +290,17 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     kputs(" a3="); kputh(a3, 16);
     kputs(" a4="); kputh(a4, 16);
     kputc('\n');
+    if (nr == 0xb7 && a2 >= 0x200000 && a2 < 0x220000) {
+        for (int i = 0; i < 0x100; i++) ((uint8_t *)a2)[i] = 0;
+        kputs("  zeroed buffer at a2\n");
+    }
+    if (nr == 0x147 && a1 == 0x23) {   /* NtQuerySystemInformation(SystemKernelDebuggerInformation) */
+        uint8_t *b = (uint8_t *)a2;
+        b[0] = 0;   /* KernelDebuggerEnabled = FALSE */
+        b[1] = 1;   /* KernelDebuggerNotPresent = TRUE */
+        if (a4) *(uint32_t *)a4 = 2;
+        kputs("  SystemKernelDebuggerInformation -> enabled=0 notpresent=1\n");
+    }
     return 0;
 }
 
