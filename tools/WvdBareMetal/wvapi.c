@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include "wvimports.h"
 
+#define IMAGE_BASE_ADDR 0x180000000ULL
+
 extern const char *wv_names[WV_IMPORT_COUNT];
 extern uint64_t wv_args[5];
 extern void kputs(const char *);
@@ -32,11 +34,16 @@ static int strequal(const char *a, const char *b) {
     return *a == *b;
 }
 
-static uint64_t heap_alloc(uint64_t sz) {
-    uint64_t r = (g_heap + 15) & ~15ULL;
+static uint64_t heap_alloc(uint64_t sz) {    uint64_t r = (g_heap + 15) & ~15ULL;
     *(uint64_t *)r = sz;
     g_heap = r + 16 + ((sz + 15) & ~15ULL);
     return r + 16;
+}
+
+/* Windows x64: args 5..n live at [entry rsp + 40 + 8*(n-5)].
+   args[4] holds the entry rsp saved by the thunk. */
+static inline uint64_t sarg(uint64_t *args, int n) {
+    return *(uint64_t *)(args[4] + 40 + 8 * (n - 5));
 }
 
 /* ---- on-demand 4 KiB paging for VirtualAlloc(MEM_COMMIT) ---- */
@@ -178,5 +185,160 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
     if (idx == WI_FlsSetValue) { if (args[0] < 64) g_fls[args[0]] = args[1]; return 1; }
     if (idx == WI_FlsGetValue) { return (args[0] < 64) ? g_fls[args[0]] : 0; }
     if (idx == WI_FlsFree) return 1;
+
+    /* ---- CRT startup essentials ---- */
+    if (idx == WI_GetStartupInfoW) {
+        uint8_t *p = (uint8_t *)args[0];
+        if (p) { zzero((uint64_t)p, 104); *(uint32_t *)p = 104; }
+        return 0;
+    }
+    if (idx == WI_GetStdHandle) {
+        uint32_t n = (uint32_t)args[0];
+        if (n == 0xfffffff6u) return 0x10;   /* stdin */
+        if (n == 0xfffffff5u) return 0x11;   /* stdout */
+        if (n == 0xfffffff4u) return 0x12;   /* stderr */
+        return 0;
+    }
+    if (idx == WI_GetCommandLineA) {
+        static char cmda[] = "C:\\widevinecdm.exe";
+        return (uint64_t)cmda;
+    }
+    if (idx == WI_GetCommandLineW) {
+        static uint16_t cmdw[] = {'C',':','\\','w','i','d','e','v','i','n','e','c','d','m','.','e','x','e',0};
+        return (uint64_t)cmdw;
+    }
+    if (idx == WI_GetACP) return 1252;
+    if (idx == WI_GetOEMCP) return 437;
+    if (idx == WI_IsValidCodePage) return 1;
+    if (idx == WI_GetCPInfo) {
+        uint8_t *p = (uint8_t *)args[1];
+        if (p) { p[0] = 1; p[1] = '?'; p[2] = 0; for (int i = 4; i < 20; i++) p[i] = 0; }
+        return 1;
+    }
+    if (idx == WI_InitializeSListHead) {
+        if (args[0]) zzero(args[0], 16);
+        return 0;
+    }
+    if (idx == WI_InterlockedFlushSList) return 0;
+    if (idx == WI_GetEnvironmentStringsW) {
+        static uint16_t env[] = {'A','=','1',0,0};
+        return (uint64_t)env;
+    }
+    if (idx == WI_FreeEnvironmentStringsW) return 1;
+    if (idx == WI_GetEnvironmentVariableW) return 0;
+    if (idx == WI_GetModuleHandleW || idx == WI_GetModuleHandleA || idx == WI_GetModuleHandleExW)
+        return IMAGE_BASE_ADDR;
+    if (idx == WI_GetModuleFileNameW) {
+        uint16_t *p = (uint16_t *)args[1];
+        const uint16_t s[] = {'C',':','\\','w','i','d','e','v','i','n','e','c','d','m','.','d','l','l',0};
+        if (p) for (int i = 0; i < 18; i++) p[i] = s[i];
+        return 18;
+    }
+    if (idx == WI_GetTempPathW || idx == WI_GetCurrentDirectoryW) {
+        uint16_t *p = (uint16_t *)args[1];
+        const uint16_t s[] = {'C',':','\\',0};
+        if (p) for (int i = 0; i < 3; i++) p[i] = s[i];
+        return 3;
+    }
+    if (idx == WI_GetSystemDirectoryW || idx == WI_GetWindowsDirectoryW) {
+        uint16_t *p = (uint16_t *)args[0];
+        const uint16_t s[] = {'C',':','\\',0};
+        if (p) for (int i = 0; i < 3; i++) p[i] = s[i];
+        return 3;
+    }
+    if (idx == WI_GetFileAttributesW) return 0xFFFFFFFFu;
+    if (idx == WI_IsProcessorFeaturePresent) return 1;
+    if (idx == WI_IsDebuggerPresent) return 0;
+    if (idx == WI_GetCurrentProcess) return (uint64_t)-1;
+    if (idx == WI_GetCurrentThread) return (uint64_t)-2;
+    if (idx == WI_GetSystemInfo || idx == WI_GetNativeSystemInfo) {
+        uint8_t *p = (uint8_t *)args[0];
+        if (p) {
+            zzero((uint64_t)p, 48);
+            *(uint16_t *)(p + 0) = 9;              /* PROCESSOR_ARCHITECTURE_AMD64 */
+            *(uint32_t *)(p + 4) = 4096;           /* dwPageSize */
+            *(uint64_t *)(p + 8) = 0x10000;        /* lpMinimumApplicationAddress */
+            *(uint64_t *)(p + 16) = 0x7FFFFFFEFFFFULL;
+            *(uint64_t *)(p + 24) = 1;             /* dwActiveProcessorMask */
+            *(uint32_t *)(p + 32) = 1;             /* dwNumberOfProcessors */
+            *(uint32_t *)(p + 36) = 8664;          /* dwProcessorType */
+            *(uint32_t *)(p + 40) = 0x10000;       /* dwAllocationGranularity */
+            *(uint16_t *)(p + 44) = 6;             /* wProcessorLevel */
+            *(uint16_t *)(p + 46) = 0x3C03;        /* wProcessorRevision */
+        }
+        return 0;
+    }
+    if (idx == WI_GetUserDefaultLCID) return 0x409;
+    if (idx == WI_GetStringTypeW) {
+        const uint16_t *src = (const uint16_t *)args[1];
+        int cch = (int)args[2];
+        uint16_t *out = (uint16_t *)args[3];
+        if (cch < 0) { cch = 0; while (src[cch]) cch++; cch++; }
+        for (int i = 0; i < cch; i++) {
+            uint16_t ch = src[i], t = 0;
+            if (ch >= '0' && ch <= '9') t = 0x0004 | 0x0200;
+            else if ((ch >= 'a' && ch <= 'z')) t = 0x0002 | 0x0100 | 0x0200;
+            else if ((ch >= 'A' && ch <= 'Z')) t = 0x0001 | 0x0100 | 0x0200;
+            else if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') t = 0x0008 | 0x0040 | 0x0200;
+            else if (ch >= 0x20) t = 0x0200 | 0x0010;
+            if (out) out[i] = t;
+        }
+        return 1;
+    }
+    if (idx == WI_MultiByteToWideChar) {
+        const char *src = (const char *)args[2];
+        int srclen = (int)args[3];
+        uint16_t *dst = (uint16_t *)sarg(args, 5);
+        int dstlen = (int)sarg(args, 6);
+        if (srclen < 0) { srclen = 0; while (src[srclen]) srclen++; srclen++; }
+        if (!dst || dstlen == 0) return srclen;
+        int n = srclen < dstlen ? srclen : dstlen;
+        for (int i = 0; i < n; i++) dst[i] = (uint8_t)src[i];
+        return n;
+    }
+    if (idx == WI_WideCharToMultiByte) {
+        const uint16_t *src = (const uint16_t *)args[2];
+        int srclen = (int)args[3];
+        char *dst = (char *)sarg(args, 5);
+        int dstlen = (int)sarg(args, 6);
+        if (srclen < 0) { srclen = 0; while (src[srclen]) srclen++; srclen++; }
+        if (!dst || dstlen == 0) return srclen;
+        int n = srclen < dstlen ? srclen : dstlen;
+        for (int i = 0; i < n; i++) dst[i] = src[i] < 128 ? (char)src[i] : '?';
+        return n;
+    }
+    if (idx == WI_CompareStringW) return 2;      /* CSTR_EQUAL */
+    if (idx == WI_LCMapStringW) {
+        const uint16_t *src = (const uint16_t *)args[2];
+        int cch = (int)args[3];
+        uint16_t *dst = (uint16_t *)sarg(args, 5);
+        int cchDst = (int)sarg(args, 6);
+        kputs("[LCMW] flags="); kputh(args[1], 8); kputs(" cch="); kputh(args[3], 16);
+        kputs(" dst="); kputh(sarg(args, 5), 16); kputs(" cchDst="); kputh(sarg(args, 6), 16); kputc('\n');
+        if (cch < 0) { cch = 0; while (src[cch]) cch++; cch++; }
+        if (!dst) return cch;
+        if (cchDst < cch) return 0;
+        for (int i = 0; i < cch; i++) dst[i] = src[i];
+        return cch;
+    }
+    if (idx == WI_GetDateFormatW || idx == WI_GetTimeFormatW) return 0;
+    if (idx == WI_GetLocaleInfoW) return 0;
+    if (idx == WI_EnumSystemLocalesW) return 1;
+    if (idx == WI_IsValidLocale) return 1;
+    if (idx == WI_GlobalMemoryStatusEx) {
+        uint8_t *p = (uint8_t *)args[0];
+        if (p) {
+            uint32_t sz = *(uint32_t *)p;
+            zzero((uint64_t)p, sz ? sz : 64);
+            *(uint32_t *)(p + 0) = 64;
+            *(uint64_t *)(p + 8) = 0x20000000ULL;  /* total phys */
+            *(uint64_t *)(p + 16) = 0x10000000ULL; /* avail phys */
+            *(uint64_t *)(p + 24) = 0x40000000ULL;
+            *(uint64_t *)(p + 32) = 0x20000000ULL;
+            *(uint64_t *)(p + 40) = 0x7FFFFFFEFFFFULL;
+            *(uint64_t *)(p + 48) = 0x40000000ULL;
+        }
+        return 1;
+    }
     return 0;
 }

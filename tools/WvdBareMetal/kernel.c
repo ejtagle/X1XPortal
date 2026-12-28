@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include "wvimports.h"
 
+static void zero_range(uint64_t addr, uint64_t len);
+static void memcpy_f(uint64_t d, uint64_t s, uint64_t n);
+
 #define COM1 0x3F8
 #define E9   0xE9
 
@@ -53,12 +56,16 @@ static struct idt_entry g_idt[256];
 extern uint64_t isr_table[256];
 
 void exception_report(uint64_t vec, uint64_t *sp) {
+    extern uint64_t ex_regs[16];
     kputs("\n!!! EXCEPTION vec="); kputh(vec, 2); kputc('\n');
     for (int i = 0; i < 8; i++) { kputh(sp[i], 16); kputc(' '); }
     kputc('\n');
     uint64_t cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
     kputs("CR2="); kputh(cr2, 16); kputc('\n');
+    kputs("REGS:");
+    for (int i = 0; i < 15; i++) { kputc(' '); kputh(ex_regs[i], 16); }
+    kputc('\n');
     for (;;) __asm__ volatile("hlt");
 }
 
@@ -73,6 +80,33 @@ static void idt_install(void) {
     struct { uint16_t limit; uint64_t base; } __attribute__((packed)) idtr;
     idtr.limit = 256 * 16 - 1; idtr.base = (uint64_t)g_idt;
     __asm__ volatile("lidt %0" :: "m"(idtr));
+}
+
+/* ---- fake TEB/PEB + GS_BASE (for __chkstk gs:[0x10], TLS etc.) ---- */
+static void teb_install(void) {
+    zero_range(0x02000000ULL, 0x4000);
+    uint64_t teb = 0x02000000ULL;
+    *(uint64_t *)(teb + 0x08) = 0x210000ULL;   /* StackBase */
+    *(uint64_t *)(teb + 0x10) = 0x100000ULL;   /* StackLimit */
+    *(uint64_t *)(teb + 0x30) = teb;           /* TEB self */
+    *(uint64_t *)(teb + 0x40) = 0x1a2bULL;     /* UniqueProcess */
+    *(uint64_t *)(teb + 0x48) = 1ULL;          /* UniqueThread */
+    uint64_t peb = 0x02001000ULL;
+    *(uint64_t *)(teb + 0x60) = peb;           /* ProcessEnvironmentBlock */
+    *(uint64_t *)(peb + 0x10) = 0x180000000ULL; /* ImageBaseAddress */
+    *(uint64_t *)(peb + 0x30) = 0x55550000ULL; /* ProcessHeap */
+
+    /* implicit TLS: index 0, array at 0x02000800, block at 0x02002000 */
+    uint64_t tlsarray = 0x02000800ULL;
+    *(uint64_t *)(teb + 0x58) = tlsarray;      /* ThreadLocalStoragePointer */
+    uint64_t tlsblock = 0x02002000ULL;
+    zero_range(tlsblock, 0x1000);
+    *(uint64_t *)(tlsarray) = tlsblock;
+    memcpy_f(tlsblock, 0x1850f1000ULL, 0x1f0ULL);
+    *(uint32_t *)0x1815ce888ULL = 0;           /* _tls_index = 0 */
+
+    uint32_t lo = (uint32_t)teb, hi = (uint32_t)(teb >> 32);
+    __asm__ volatile("wrmsr" :: "c"(0xC0000101u), "a"(lo), "d"(hi));
 }
 
 /* ---------------- ATA PIO (primary master, LBA28) ---------------- */
@@ -230,6 +264,9 @@ void kernel_main(void) {
     /* the optional header copy inside the image is at img + (opt - raw) */
     uint8_t *iopt = img + (opt - raw);
     bind_imports(img, iopt);
+
+    teb_install();
+    kputs("TEB/PEB installed, GS_BASE=0x2000000\n");
 
     kputs("after bind. now TLS callback...\n");
     uint32_t tls_rva = *(uint32_t *)(iopt + 112 + 8 * 9);
