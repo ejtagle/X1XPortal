@@ -15,7 +15,15 @@ rem --- kernel: linked at 0x10000, _start first ---
 if errorlevel 1 goto fail
 "%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -mno-red-zone -O2 -c kernel.c -o kernel.o
 if errorlevel 1 goto fail
-"%LLD%" -T linker.ld -o kernel.bin kstart.o kernel.o
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -mno-red-zone -O2 -c wvapi.c -o wvapi.o
+if errorlevel 1 goto fail
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c wvimports.S -o wvimports.o
+if errorlevel 1 goto fail
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c wincall.S -o wincall.o
+if errorlevel 1 goto fail
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c isrstubs.S -o isrstubs.o
+if errorlevel 1 goto fail
+"%LLD%" -T linker.ld -o kernel.bin kstart.o kernel.o wvapi.o wvimports.o wincall.o isrstubs.o
 if errorlevel 1 goto fail
 
 echo BUILD_OK

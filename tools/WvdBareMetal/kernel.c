@@ -1,6 +1,7 @@
 /* Freestanding 64-bit kernel. Runs in long mode; COM1 (0x3F8) diagnostics,
-   every putc also mirrored to port 0xE9 (Bochs log). */
+   every char also mirrored to port 0xE9 (Bochs log). */
 #include <stdint.h>
+#include "wvimports.h"
 
 #define COM1 0x3F8
 #define E9   0xE9
@@ -30,17 +31,45 @@ void serial_init(void) {
     outb(COM1 + 3, 0x03);   /* LCR: 8N1, DLAB off */
     outb(COM1 + 4, 0x0B);   /* MCR: DTR/RTS/OUT2 */
 }
-static void putc(char c) {
+void kputc(char c) {
     while ((inb(COM1 + 5) & 0x20) == 0) { /* wait THR empty */ }
     outb(COM1, (uint8_t)c);
     outb(E9, (uint8_t)c);
 }
-static void puts(const char *s) {
-    while (*s) { if (*s == '\n') putc('\r'); putc(*s++); }
+void kputs(const char *s) {
+    while (*s) { if (*s == '\n') kputc('\r'); kputc(*s++); }
 }
-static void puth(uint64_t v, int digits) {
-    puts("0x");
-    for (int i = digits - 1; i >= 0; i--) putc("0123456789abcdef"[(v >> (i * 4)) & 0xF]);
+void kputh(uint64_t v, int digits) {
+    kputs("0x");
+    for (int i = digits - 1; i >= 0; i--) kputc("0123456789abcdef"[(v >> (i * 4)) & 0xF]);
+}
+
+/* ---- minimal IDT so faults print instead of triple-faulting ---- */
+struct idt_entry {
+    uint16_t lo; uint16_t sel; uint8_t ist; uint8_t attr;
+    uint16_t mid; uint32_t hi; uint32_t zero;
+} __attribute__((packed));
+static struct idt_entry g_idt[256];
+extern uint64_t isr_table[256];
+
+void exception_report(uint64_t vec, uint64_t *sp) {
+    kputs("\n!!! EXCEPTION vec="); kputh(vec, 2); kputc('\n');
+    for (int i = 0; i < 8; i++) { kputh(sp[i], 16); kputc(' '); }
+    kputc('\n');
+    for (;;) __asm__ volatile("hlt");
+}
+
+static void idt_install(void) {
+    for (int i = 0; i < 256; i++) {
+        uint64_t h = isr_table[i];
+        g_idt[i].lo = (uint16_t)h; g_idt[i].sel = 0x18;
+        g_idt[i].ist = 0; g_idt[i].attr = 0x8E;
+        g_idt[i].mid = (uint16_t)(h >> 16); g_idt[i].hi = (uint32_t)(h >> 32);
+        g_idt[i].zero = 0;
+    }
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) idtr;
+    idtr.limit = 256 * 16 - 1; idtr.base = (uint64_t)g_idt;
+    __asm__ volatile("lidt %0" :: "m"(idtr));
 }
 
 /* ---------------- ATA PIO (primary master, LBA28) ---------------- */
@@ -56,27 +85,25 @@ static int ata_read_sector(uint32_t lba, void *dst) {
     int st = ata_wait_ready();
     if (st < 0 || (st & 0x01)) return -1;
     outb(ATA_BASE + 6, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
-    outb(ATA_BASE + 2, 1);                 /* sector count */
+    outb(ATA_BASE + 2, 1);
     outb(ATA_BASE + 3, (uint8_t)lba);
     outb(ATA_BASE + 4, (uint8_t)(lba >> 8));
     outb(ATA_BASE + 5, (uint8_t)(lba >> 16));
-    outb(ATA_BASE + 7, 0x20);              /* READ SECTORS */
+    outb(ATA_BASE + 7, 0x20);
     for (int i = 0; i < 20000000; i++) {
         uint8_t s = inb(ATA_BASE + 7);
-        if (s & 0x80) continue;            /* still busy */
-        if (s & 0x01) return -2;           /* error */
-        if (s & 0x08) break;               /* DRQ: data ready */
+        if (s & 0x80) continue;
+        if (s & 0x01) return -2;
+        if (s & 0x08) break;
     }
     for (int i = 0; i < 256; i++) ((uint16_t *)dst)[i] = inw(ATA_BASE);
     return 0;
 }
 
-/* ---------------- image mapping ----------------
-   widevinecdm.dll prefers ImageBase 0x180000000 (PDPT index 6, PD index 0).
-   We add PDPT[6] -> PD at 0x303000 and point its 2MiB pages at physical
-   0x04000000 + j*2MiB, so the DLL appears at its preferred base. */
+/* ---------------- image mapping ---------------- */
 #define IMAGE_BASE 0x180000000ULL
 #define IMAGE_PHYS 0x04000000ULL
+#define RAW_BUF    0x10000000ULL
 #define DLL_LBA 2048UL
 #define DLL_SIZE 22970008UL
 #define DLL_SECTORS ((DLL_SIZE + 511UL) / 512UL)
@@ -84,7 +111,7 @@ static int ata_read_sector(uint32_t lba, void *dst) {
 
 static void map_image(void) {
     volatile uint64_t *pdpt = (volatile uint64_t *)0x301000;
-    pdpt[6] = 0x303007ULL;                 /* PDPT[6] -> PD |P|W */
+    pdpt[6] = 0x303007ULL;
     volatile uint64_t *pd = (volatile uint64_t *)0x303000;
     for (int j = 0; j < IMG_PAGES; j++)
         pd[j] = ((uint64_t)(IMAGE_PHYS + (uint64_t)j * 0x200000ULL)) | 0x83ULL;
@@ -93,44 +120,138 @@ static void map_image(void) {
 static void zero_range(uint64_t addr, uint64_t len) {
     asm volatile("rep stosb" : "+D"(addr) : "a"(0), "c"(len) : "memory");
 }
+static void memcpy_f(uint64_t d, uint64_t s, uint64_t n) {
+    asm volatile("rep movsb" : "+D"(d), "+S"(s) : "c"(n) : "memory");
+}
+static int kstrcmp(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+extern uint64_t wv_thunks[WV_IMPORT_COUNT];
+extern const char *wv_names[WV_IMPORT_COUNT];
+extern uint64_t win_call3(uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
+
+/* Bind the PE import table to our thunks. Returns number bound. */
+static int bind_imports(uint8_t *img, uint8_t *opt) {
+    uint32_t imp_rva = *(uint32_t *)(opt + 112 + 8 * 1);
+    uint8_t *imp = img + imp_rva;
+    int bound = 0, unresolved = 0;
+    for (int i = 0; i < 64; i++) {
+        uint32_t oft = *(uint32_t *)(imp + 20 * i + 0);
+        uint32_t nr  = *(uint32_t *)(imp + 20 * i + 12);
+        uint32_t ft  = *(uint32_t *)(imp + 20 * i + 16);
+        if (nr == 0) break;
+        uint64_t *ilt = (uint64_t *)(img + (oft ? oft : ft));
+        uint64_t *iat = (uint64_t *)(img + ft);
+        for (int j = 0; ; j++) {
+            uint64_t v = ilt[j];
+            if (v == 0) break;
+            if (v >> 63) { unresolved++; continue; }   /* ordinal import - none expected */
+            const char *nm = (const char *)(img + (v & 0x7FFFFFFF) + 2);
+            int found = -1;
+            for (int k = 0; k < WV_IMPORT_COUNT; k++) {
+                if (kstrcmp(nm, wv_names[k]) == 0) { found = k; break; }
+            }
+            if (found < 0) {
+                kputs("UNRESOLVED IMPORT: "); kputs(nm); kputc('\n');
+                unresolved++;
+            } else {
+                iat[j] = wv_thunks[found];
+                bound++;
+            }
+        }
+    }
+    kputs("imports bound="); kputh((uint64_t)bound, 8);
+    kputs(" unresolved="); kputh((uint64_t)unresolved, 8); kputc('\n');
+    return bound;
+}
 
 void kernel_main(void) {
     serial_init();
-    puts("\nK1: kernel_main entered\n");
+    kputs("\nK1: kernel_main entered\n");
+    idt_install();
+    kputs("IDT installed\n");
 
     uint64_t cr0, cr3, cr4;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    puts("CR0="); puth(cr0, 16); putc('\n');
-    puts("CR3="); puth(cr3, 16); putc('\n');
-    puts("CR4="); puth(cr4, 16); putc('\n');
+    kputs("CR0="); kputh(cr0, 16); kputc('\n');
+    kputs("CR3="); kputh(cr3, 16); kputc('\n');
+    kputs("CR4="); kputh(cr4, 16); kputc('\n');
 
     map_image();
-    puts("image mapped at 0x180000000 -> phys 0x4000000\n");
+    kputs("image mapped at 0x180000000 -> phys 0x4000000\n");
 
-    zero_range(IMAGE_PHYS, 0x50fa000ULL);   /* SizeOfImage */
-    puts("image region zeroed\n");
+    zero_range(IMAGE_PHYS, 0x50fa000ULL);
 
     for (uint32_t s = 0; s < (uint32_t)DLL_SECTORS; s++) {
         int r = ata_read_sector((uint32_t)(DLL_LBA + s), (void *)(IMAGE_PHYS + (uint64_t)s * 512));
         if (r != 0) {
-            puts("ATA ERROR at sector "); puth(s, 8); puts(" code "); puth((uint64_t)(r & 0xffffffff), 8); putc('\n');
+            kputs("ATA ERROR at sector "); kputh(s, 8); kputs(" code "); kputh((uint64_t)(r & 0xffffffff), 8); kputc('\n');
             break;
         }
     }
-    puts("dll read done, MZ check: ");
-    uint8_t *img = (uint8_t *)IMAGE_BASE;
-    puth(img[0], 2); putc(' '); puth(img[1], 2); putc('\n');
-    uint32_t pe = *(uint32_t *)(img + 0x3c);
-    puts("e_lfanew="); puth(pe, 8); putc(' ');
-    puts("sig="); puth(*(uint32_t *)(img + pe), 8); putc('\n');
-    uint16_t magic = *(uint16_t *)(img + pe + 24);
-    uint64_t ib = *(uint64_t *)(img + pe + 24 + 24);
-    uint32_t sizeimg = *(uint32_t *)(img + pe + 24 + 56);
-    puts("PE magic="); puth(magic, 4); puts(" imagebase="); puth(ib, 16);
-    puts(" sizeimage="); puth(sizeimg, 8); putc('\n');
+    kputs("dll read done\n");
 
-    puts("KDONE\n");
+    /* keep a raw copy at 0x10000000, then build the loaded image from it */
+    memcpy_f(RAW_BUF, IMAGE_PHYS, DLL_SIZE);
+    uint8_t *raw = (uint8_t *)RAW_BUF;
+    uint8_t *img = (uint8_t *)IMAGE_BASE;
+
+    uint32_t pe = *(uint32_t *)(raw + 0x3c);
+    uint16_t nsec = *(uint16_t *)(raw + pe + 6);
+    uint16_t optsz = *(uint16_t *)(raw + pe + 20);
+    uint8_t *opt = raw + pe + 24;
+    uint32_t size_hdr = *(uint32_t *)(opt + 60);
+    kputs("nsec="); kputh(nsec, 4); kputs(" optsz="); kputh(optsz, 4);
+    kputs(" sizehdr="); kputh(size_hdr, 8); kputc('\n');
+
+    /* zero the image, then copy the headers and every section to its RVA */
+    zero_range(IMAGE_PHYS, 0x50fa000ULL);
+    memcpy_f(IMAGE_BASE, RAW_BUF, size_hdr);
+    uint8_t *sh = raw + pe + 24 + optsz;
+    for (int i = 0; i < nsec; i++) {
+        uint8_t *s = sh + 40 * i;
+        uint32_t vsz = *(uint32_t *)(s + 8);
+        uint32_t va = *(uint32_t *)(s + 12);
+        uint32_t rawsz = *(uint32_t *)(s + 16);
+        uint32_t rawptr = *(uint32_t *)(s + 20);
+        kputs("sec "); kputc((char)s[0]); kputc((char)s[1]); kputc((char)s[2]); kputc((char)s[3]);
+        kputs(" va="); kputh(va, 8); kputs(" rawsz="); kputh(rawsz, 8);
+        if (rawsz) memcpy_f(IMAGE_BASE + va, RAW_BUF + rawptr, rawsz);
+        kputc('\n');
+    }
+
+    /* the optional header copy inside the image is at img + (opt - raw) */
+    uint8_t *iopt = img + (opt - raw);
+    bind_imports(img, iopt);
+
+    kputs("after bind. now TLS callback...\n");
+    uint32_t tls_rva = *(uint32_t *)(iopt + 112 + 8 * 9);
+    if (tls_rva) {
+        uint64_t cb = *(uint64_t *)(img + tls_rva + 24);
+        kputs("tls callbacks="); kputh(cb, 16); kputc('\n');
+        if (cb) {
+            uint64_t fn = *(uint64_t *)cb;
+            kputs("calling tls cb "); kputh(fn, 16); kputc('\n');
+            uint64_t r = win_call3(fn, IMAGE_BASE, 1, 0);
+            kputs("tls cb returned "); kputh(r, 16); kputc('\n');
+        }
+    }
+
+    kputs("calling DllMain...\n");
+    kputs("thunk test: calling GetSystemTimeAsFileTime stub directly\n");
+    uint64_t rt = win_call3(wv_thunks[WI_GetSystemTimeAsFileTime], 0, 0, 0);
+    kputs("thunk test returned "); kputh(rt, 16); kputc('\n');
+
+    uint32_t entry_rva = *(uint32_t *)(img + pe + 24 + 16);
+    uint64_t entry = IMAGE_BASE + entry_rva;
+    kputs("entry="); kputh(entry, 16); kputc('\n');
+    uint64_t r = win_call3(entry, IMAGE_BASE, 1, 0);
+    kputs("DllMain returned "); kputh(r, 16); kputc('\n');
+
+    kputs("KDONE\n");
     for (;;) __asm__ volatile("hlt");
 }

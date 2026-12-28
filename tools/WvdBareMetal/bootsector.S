@@ -42,18 +42,42 @@ _start:
     mov $0xe9, %dx
     outb %al, %dx
 
-    # ---- read 16 sectors (2..17, stays within track 0) to 0x10000 ----
+    # ---- read 48 sectors (24 KiB) starting LBA 1 to 0x10000, in CHS
+    #      chunks that never cross a track (18 sectors/track) ----
     mov $0x1000, %ax
     mov %ax, %es
     xor %bx, %bx
-    mov $0x02, %ah
-    mov $16, %al
-    xor %ch, %ch
-    mov $0x02, %cl
-    xor %dh, %dh
-    xor %dl, %dl
+    movb $64, read_left
+    xor %ch, %ch            # cylinder 0
+    xor %dh, %dh            # head 0
+    movb $0x02, %cl         # sector 2 (1-based)
+    xor %dl, %dl            # floppy drive 0
+read_loop:
+    movb $19, %al
+    subb %cl, %al           # sectors to end of track (sector 18 inclusive)
+    cmpb read_left, %al
+    jbe 1f
+    movb read_left, %al     # clamp to remaining
+1:  movb %al, read_count
+    movb $0x02, %ah
     int $0x13
     jc disk_error
+    movb read_count, %al
+    xor %ah, %ah
+    shl $9, %ax             # count * 512
+    add %ax, %bx
+    movb read_count, %al
+    subb %al, read_left
+    jz read_done
+    addb %al, %cl
+    cmpb $19, %cl
+    jb read_loop
+    movb $0x01, %cl         # next track
+    xorb $1, %dh
+    jnz read_loop
+    inc %ch                 # next cylinder
+    jmp read_loop
+read_done:
 
     mov $0x3f8, %dx
     mov $'2', %al
@@ -98,14 +122,6 @@ copy_32:
     cmp $512, %ecx
     jb 1b
 
-    movl 0x300000, %ebx
-    call print_hex
-    movl 0x301000, %ebx
-    call print_hex
-    movl 0x302000, %ebx
-    call print_hex
-    movl 0x302004, %ebx
-    call print_hex
     mov %cr4, %eax
     or $0x20, %eax              # PAE
     mov %eax, %cr4
@@ -156,22 +172,6 @@ disk_error:
 
 
 # print EBX as 8 hex digits to port 0xE9; clobbers eax, ecx, edx
-print_hex:
-    mov $8, %ecx
-2:  rol $4, %ebx
-    mov %bl, %al
-    and $0xF, %al
-    cmp $10, %al
-    jb 3f
-    add $87, %al
-    jmp 4f
-3:  add $48, %al
-4:  mov $0xe9, %dx
-    outb %al, %dx
-    dec %ecx
-    jnz 2b
-    ret
-
     .align 8
 gdt:
     .quad 0x0000000000000000    # 0x00 null
@@ -182,6 +182,9 @@ gdtr_ptr:
     .word gdtr_end - gdt - 1
     .long gdt
 gdtr_end:
+
+read_left: .byte 0
+read_count: .byte 0
 
     .org 510
     .word 0xaa55
