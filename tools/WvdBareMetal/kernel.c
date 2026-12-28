@@ -56,6 +56,9 @@ void exception_report(uint64_t vec, uint64_t *sp) {
     kputs("\n!!! EXCEPTION vec="); kputh(vec, 2); kputc('\n');
     for (int i = 0; i < 8; i++) { kputh(sp[i], 16); kputc(' '); }
     kputc('\n');
+    uint64_t cr2;
+    __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    kputs("CR2="); kputh(cr2, 16); kputc('\n');
     for (;;) __asm__ volatile("hlt");
 }
 
@@ -251,6 +254,13 @@ void kernel_main(void) {
     kputs("entry="); kputh(entry, 16); kputc('\n');
     uint64_t r = win_call3(entry, IMAGE_BASE, 1, 0);
     kputs("DllMain returned "); kputh(r, 16); kputc('\n');
+
+    kputs("calling InitializeCdmModule_4...\n");
+    uint64_t rr = win_call3(IMAGE_BASE + 0x1d4cd0ULL, 0, 0, 0);
+    kputs("InitializeCdmModule_4 returned "); kputh(rr, 16); kputc('\n');
+    kputs("calling GetCdmVersion...\n");
+    uint64_t vv = win_call3(IMAGE_BASE + 0x1d5040ULL, 0, 0, 0);
+    kputs("GetCdmVersion returned "); kputh(vv, 16); kputc('\n');
 
     kputs("KDONE\n");
     for (;;) __asm__ volatile("hlt");
