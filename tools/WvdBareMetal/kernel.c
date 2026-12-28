@@ -74,6 +74,7 @@ void exception_report(uint64_t vec, uint64_t *sp) {
     kputs("STACK:");
     for (int i = 0; i < 40; i++) { kputc(' '); kputh(stk[i], 16); }
     kputc('\n');
+    kputs("STK-8:"); kputh(stk[-1], 16); kputc('\n');
     uint64_t *peb = (uint64_t *)0x02001000;
     kputs("PEBDUMP:");
     for (int i = 0; i < 8; i++) { kputc(' '); kputh(peb[i], 16); }
@@ -90,6 +91,14 @@ void exception_report(uint64_t vec, uint64_t *sp) {
         if (v >= 0x180000000ULL && v < 0x181000000ULL) { kputc(' '); kputh(v, 16); }
     }
     kputc('\n');
+    kputs("LOWMEM:");
+    for (int i = 0; i < 32; i++) { kputc(' '); kputh(*(uint64_t *)((uint64_t)i * 8), 16); }
+    kputc('\n');
+    if (fr[0] < 0x10000) {
+        kputs("RIPBYTES:");
+        for (int i = 0; i < 16; i++) { kputc(' '); kputh(*(uint8_t *)(fr[0] + i), 2); }
+        kputc('\n');
+    }
     for (;;) __asm__ volatile("hlt");
 }
 
