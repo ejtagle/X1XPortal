@@ -337,6 +337,12 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         g_handles_next += 4;
         return g_handles_next;
     }
+    if (idx == WI_CreateThread) {
+        uint64_t tidp = sarg(args, 6);          /* lpThreadId */
+        if (tidp) *(uint32_t *)tidp = 2;
+        g_handles_next += 4;
+        return g_handles_next;                   /* fake thread handle */
+    }
     if (idx == WI_CloseHandle) return 1;
     if (idx == WI_SetEvent || idx == WI_ResetEvent) return 1;
     if (idx == WI_WaitForSingleObject || idx == WI_WaitForSingleObjectEx) return 0;
