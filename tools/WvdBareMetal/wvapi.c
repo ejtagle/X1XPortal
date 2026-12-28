@@ -130,9 +130,17 @@ void wv_ext_register(uint32_t id, const char *name) {
         wv_ext_names[id - WV_EXT_BASE] = name;
 }
 
+extern uint64_t host_dispatch(uint64_t i, uint64_t *args);
+extern uint64_t buf_dispatch(uint64_t i, uint64_t *args);
+extern uint64_t fio_dispatch(uint64_t i, uint64_t *args);
+
 uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
 {
-    if (idx >= WV_EXT_BASE) {
+    if (idx >= 10000 && idx < 10050) return host_dispatch(idx - 10000, args);
+    if (idx == 10050) return host_dispatch(50, args);
+    if (idx >= 10100 && idx < 10108) return buf_dispatch(idx - 10100, args);
+    if (idx >= 10200 && idx < 10208) return fio_dispatch(idx - 10200, args);
+    if (idx >= WV_EXT_BASE && idx < 10000) {
         int k = (int)(idx - WV_EXT_BASE);
         kputs("[ext] ");
         kputs((k >= 0 && k < WV_EXT_MAX && wv_ext_names[k]) ? wv_ext_names[k] : "?");

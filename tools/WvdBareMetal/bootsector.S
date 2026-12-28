@@ -47,7 +47,7 @@ _start:
     mov $0x1000, %ax
     mov %ax, %es
     xor %bx, %bx
-    movb $96, read_left
+    movb $128, read_left
     xor %ch, %ch            # cylinder 0
     xor %dh, %dh            # head 0
     movb $0x02, %cl         # sector 2 (1-based)
@@ -178,6 +178,7 @@ gdt:
     .quad 0x00cf9a000000ffff    # 0x08 32-bit code (L=0,D=1)
     .quad 0x00cf92000000ffff    # 0x10 flat data
     .quad 0x00af9a000000ffff    # 0x18 64-bit code (L=1,D=0)
+    .quad 0x00cf92000000ffff    # 0x20 flat data (dup for SYSCALL SS=CS+8)
 gdtr_ptr:
     .word gdtr_end - gdt - 1
     .long gdt

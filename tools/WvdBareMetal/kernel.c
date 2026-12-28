@@ -272,6 +272,43 @@ static void load_one_fake(uint32_t lba, uint64_t phys, uint64_t va, const char *
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern const char *wv_names[WV_IMPORT_COUNT];
 extern uint64_t win_call3(uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
+extern uint64_t win_call4(uint64_t fn, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+extern uint64_t win_call6(uint64_t fn, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
+extern void host_init(void);
+extern void host_set_cdm(uint64_t cdm);
+extern int host_get_init(void);
+extern int host_pump(void);
+extern uint32_t host_get_msg_len(void);
+extern char wv_gethost_thunk[];
+extern char syscall_entry[];
+extern uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
+
+uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
+    kputs("[syscall] nr="); kputh(nr, 8);
+    kputs(" a1="); kputh(a1, 16);
+    kputs(" a2="); kputh(a2, 16);
+    kputs(" a3="); kputh(a3, 16);
+    kputs(" a4="); kputh(a4, 16);
+    kputc('\n');
+    return 0;
+}
+
+static uint64_t rdmsr64(uint32_t msr) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    return ((uint64_t)hi << 32) | lo;
+}
+static void wrmsr64(uint32_t msr, uint64_t v) {
+    __asm__ volatile("wrmsr" :: "c"(msr), "a"((uint32_t)v), "d"((uint32_t)(v >> 32)));
+}
+static void syscall_init(void) {
+    uint64_t efer = rdmsr64(0xC0000080);
+    wrmsr64(0xC0000080, efer | 1);                /* EFER.SCE */
+    wrmsr64(0xC0000081, (uint64_t)0x18 << 32);   /* STAR: SYSCALL CS=0x18 SS=0x20 */
+    wrmsr64(0xC0000082, (uint64_t)syscall_entry);/* LSTAR */
+    wrmsr64(0xC0000084, 0);                      /* SFMASK */
+    kputs("SYSCALL enabled\n");
+}
 
 /* Bind the PE import table to our thunks. Returns number bound. */
 static int bind_imports(uint8_t *img, uint8_t *opt) {
@@ -405,6 +442,26 @@ void kernel_main(void) {
     kputs("calling GetCdmVersion...\n");
     uint64_t vv = win_call3(IMAGE_BASE + 0x1d5040ULL, 0, 0, 0);
     kputs("GetCdmVersion returned "); kputh(vv, 16); kputc('\n');
+
+    host_init();
+    syscall_init();
+    kputs("calling CreateCdmInstance(11, com.widevine.alpha, 16, gethost, 0)...\n");
+    uint64_t cdm = win_call6(IMAGE_BASE + 0x1d4d90ULL, 11,
+                             (uint64_t)"com.widevine.alpha", 16,
+                             (uint64_t)wv_gethost_thunk, 0, 0);
+    kputs("CreateCdmInstance returned "); kputh(cdm, 16); kputc('\n');
+    if (cdm) {
+        host_set_cdm(cdm);
+        uint64_t *vt = *(uint64_t **)cdm;
+        kputs("cdm vtbl[0]="); kputh(vt[0], 16); kputc('\n');
+        kputs("calling Initialize(1,1,0)...\n");
+        uint64_t ir = win_call4(vt[0], cdm, 1, 1, 0);
+        kputs("Initialize returned "); kputh(ir, 16); kputc('\n');
+        kputs("host init state="); kputh((uint64_t)(int64_t)host_get_init(), 16); kputc('\n');
+        for (int i = 0; i < 50 && host_get_init() == 0; i++) host_pump();
+        kputs("host init state after pump="); kputh((uint64_t)(int64_t)host_get_init(), 16); kputc('\n');
+        kputs("host msg len="); kputh(host_get_msg_len(), 8); kputc('\n');
+    }
 
     kputs("KDONE\n");
     for (;;) __asm__ volatile("hlt");
