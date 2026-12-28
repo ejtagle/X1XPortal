@@ -5,3 +5,4 @@
 *.log
 bochs.log
 COM1.log
+*.lock
