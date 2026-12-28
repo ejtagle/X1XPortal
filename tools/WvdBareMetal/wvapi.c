@@ -82,8 +82,39 @@ static void map_phys_4k(uint64_t va, uint64_t pa) {
     uint64_t i1 = (va >> 12) & 0x1FF;
     l1[i1] = (pa & ~0xfffULL) | 0x3;
 }
+static int pte_present_4k(uint64_t va) {
+    uint64_t *l4 = (uint64_t *)0x300000;
+    uint64_t i4 = (va >> 39) & 0x1FF;
+    if (!(l4[i4] & 1)) return 0;
+    uint64_t *l3 = (uint64_t *)(l4[i4] & ~0xfffULL);
+    uint64_t i3 = (va >> 30) & 0x1FF;
+    if (!(l3[i3] & 1)) return 0;
+    uint64_t *l2 = (uint64_t *)(l3[i3] & ~0xfffULL);
+    uint64_t i2 = (va >> 21) & 0x1FF;
+    if (l2[i2] & 0x80) return 1;
+    if (!(l2[i2] & 1)) return 0;
+    uint64_t *l1 = (uint64_t *)(l2[i2] & ~0xfffULL);
+    uint64_t i1 = (va >> 12) & 0x1FF;
+    return (l1[i1] & 1) != 0;
+}
+static void unmap_4k(uint64_t va) {
+    uint64_t *l4 = (uint64_t *)0x300000;
+    uint64_t i4 = (va >> 39) & 0x1FF;
+    if (!(l4[i4] & 1)) return;
+    uint64_t *l3 = (uint64_t *)(l4[i4] & ~0xfffULL);
+    uint64_t i3 = (va >> 30) & 0x1FF;
+    if (!(l3[i3] & 1)) return;
+    uint64_t *l2 = (uint64_t *)(l3[i3] & ~0xfffULL);
+    uint64_t i2 = (va >> 21) & 0x1FF;
+    if (l2[i2] & 0x80) return;          /* 2MiB page: leave as-is */
+    if (!(l2[i2] & 1)) return;
+    uint64_t *l1 = (uint64_t *)(l2[i2] & ~0xfffULL);
+    uint64_t i1 = (va >> 12) & 0x1FF;
+    l1[i1] = 0;
+}
 static void map_4k(uint64_t va) {
-    map_phys_4k(va, alloc_data_page());
+    /* Windows: MEM_COMMIT on already-committed pages preserves contents. */
+    if (!pte_present_4k(va)) map_phys_4k(va, alloc_data_page());
 }
 void wv_map_range(uint64_t va, uint64_t pa, uint64_t size) {
     for (uint64_t o = 0; o < size; o += 0x1000)
@@ -189,6 +220,10 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
     if (idx == WI_VirtualFree) {
         kputs("[VF] a0="); kputh(args[0], 16); kputs(" a1="); kputh(args[1], 16);
         kputs(" a2="); kputh(args[2], 16); kputc('\n');
+        if (args[2] & 0x4000) {          /* MEM_DECOMMIT */
+            uint64_t a = args[0] & ~0xfffULL, end = args[0] + args[1];
+            for (; a < end; a += 0x1000) unmap_4k(a);
+        }
         return 1;
     }
     if (idx == WI_GetProcessHeap) return 0x55550000ULL;

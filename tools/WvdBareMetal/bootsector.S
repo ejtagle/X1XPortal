@@ -47,7 +47,7 @@ _start:
     mov $0x1000, %ax
     mov %ax, %es
     xor %bx, %bx
-    movb $80, read_left
+    movb $96, read_left
     xor %ch, %ch            # cylinder 0
     xor %dh, %dh            # head 0
     movb $0x02, %cl         # sector 2 (1-based)

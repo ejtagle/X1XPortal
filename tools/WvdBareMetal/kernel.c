@@ -66,14 +66,29 @@ void exception_report(uint64_t vec, uint64_t *sp) {
     kputs("REGS:");
     for (int i = 0; i < 15; i++) { kputc(' '); kputh(ex_regs[i], 16); }
     kputc('\n');
-    /* stack qwords from the fault-time RSP (sp[5] is the saved RSP) */
-    uint64_t *stk = (uint64_t *)sp[5];
+    /* the CPU pushes an error code only for these vectors */
+    int herr = (vec == 8 || vec == 10 || vec == 11 || vec == 12 || vec == 13 ||
+                vec == 14 || vec == 17 || vec == 21 || vec == 29);
+    uint64_t *fr = sp + 1 + (herr ? 1 : 0);   /* fr: RIP,CS,RFLAGS,RSP,SS */
+    uint64_t *stk = (uint64_t *)fr[3];
     kputs("STACK:");
     for (int i = 0; i < 40; i++) { kputc(' '); kputh(stk[i], 16); }
     kputc('\n');
     uint64_t *peb = (uint64_t *)0x02001000;
     kputs("PEBDUMP:");
     for (int i = 0; i < 8; i++) { kputc(' '); kputh(peb[i], 16); }
+    kputc('\n');
+    uint64_t pg = ex_regs[1] & ~0xfffULL;
+    if (pg >= 0x315000000000ULL && pg < 0x315002000000ULL) {
+        kputs("MEMPAGE@rbx:");
+        for (int i = 0; i < 16; i++) { kputc(' '); kputh(*(uint64_t *)(pg + 8 * i), 16); }
+        kputc('\n');
+    }
+    kputs("CODEREFS:");
+    for (int i = 0; i < 512; i++) {
+        uint64_t v = stk[i];
+        if (v >= 0x180000000ULL && v < 0x181000000ULL) { kputc(' '); kputh(v, 16); }
+    }
     kputc('\n');
     for (;;) __asm__ volatile("hlt");
 }
