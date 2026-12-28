@@ -83,12 +83,16 @@ static void map_4k(uint64_t va) {
 
 uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
 {
+    if (idx < WV_IMPORT_COUNT) {
+        kputc('<'); kputs(wv_names[idx]); kputs(">\n");
+    }
     if (idx < WV_IMPORT_COUNT && !wv_seen[idx]) {
         wv_seen[idx] = 1;
         kputs("[api] "); kputs(wv_names[idx]);
         kputs(" a0="); kputh(args[0], 16);
         kputs(" a1="); kputh(args[1], 16);
         kputs(" a2="); kputh(args[2], 16);
+        kputs(" ret="); kputh(*(uint64_t *)args[4], 16);
         kputc('\n');
     }
 
@@ -212,7 +216,11 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
     if (idx == WI_IsValidCodePage) return 1;
     if (idx == WI_GetCPInfo) {
         uint8_t *p = (uint8_t *)args[1];
-        if (p) { p[0] = 1; p[1] = '?'; p[2] = 0; for (int i = 4; i < 20; i++) p[i] = 0; }
+        if (p) {
+            *(uint32_t *)p = 1;           /* MaxCharSize = 1 (SBCS) */
+            p[4] = '?'; p[5] = 0;          /* DefaultChar */
+            for (int i = 6; i < 20; i++) p[i] = 0;   /* LeadByte */
+        }
         return 1;
     }
     if (idx == WI_InitializeSListHead) {

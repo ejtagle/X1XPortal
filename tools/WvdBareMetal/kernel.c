@@ -66,6 +66,15 @@ void exception_report(uint64_t vec, uint64_t *sp) {
     kputs("REGS:");
     for (int i = 0; i < 15; i++) { kputc(' '); kputh(ex_regs[i], 16); }
     kputc('\n');
+    /* stack qwords from the fault-time RSP (sp[5] is the saved RSP) */
+    uint64_t *stk = (uint64_t *)sp[5];
+    kputs("STACK:");
+    for (int i = 0; i < 40; i++) { kputc(' '); kputh(stk[i], 16); }
+    kputc('\n');
+    uint64_t *peb = (uint64_t *)0x02001000;
+    kputs("PEBDUMP:");
+    for (int i = 0; i < 8; i++) { kputc(' '); kputh(peb[i], 16); }
+    kputc('\n');
     for (;;) __asm__ volatile("hlt");
 }
 
@@ -95,6 +104,42 @@ static void teb_install(void) {
     *(uint64_t *)(teb + 0x60) = peb;           /* ProcessEnvironmentBlock */
     *(uint64_t *)(peb + 0x10) = 0x180000000ULL; /* ImageBaseAddress */
     *(uint64_t *)(peb + 0x30) = 0x55550000ULL; /* ProcessHeap */
+
+    /* PEB_LDR_DATA + module list (PEB->Ldr at 0x18) */
+    static uint16_t nm_main[] = {'w','i','d','e','v','i','n','e','c','d','m','.','d','l','l',0};
+    static uint16_t nm_k32[]  = {'K','E','R','N','E','L','3','2','.','D','L','L',0};
+    static uint16_t nm_nt[]   = {'n','t','d','l','l','.','d','l','l',0};
+    uint64_t ldr = 0x02003000ULL;
+    uint64_t ents[3] = { 0x02004000ULL, 0x02004100ULL, 0x02004200ULL };
+    uint16_t *nms[3] = { nm_main, nm_k32, nm_nt };
+    uint64_t bases[3] = { 0x180000000ULL, 0x7ff800000000ULL, 0x7ff800001000ULL };
+    uint64_t sizes[3] = { 0x50fa000ULL, 0x100000ULL, 0x100000ULL };
+    zero_range(0x02004000ULL, 0x1000);
+    *(uint32_t *)(ldr + 0) = 0x58;
+    *(uint8_t *)(ldr + 4) = 1;
+    *(uint64_t *)(peb + 0x18) = ldr;
+    for (int k = 0; k < 3; k++) {
+        uint8_t *e = (uint8_t *)ents[k];
+        for (int li = 0; li < 3; li++) {
+            uint64_t off = (uint64_t)li * 0x10;
+            uint64_t head = ldr + 0x10 + off;
+            uint64_t fl = (k < 2) ? ents[k + 1] + off : head;
+            uint64_t bl = (k > 0) ? ents[k - 1] + off : head;
+            *(uint64_t *)(e + off) = fl;
+            *(uint64_t *)(e + off + 8) = bl;
+            if (k == 0) { *(uint64_t *)head = ents[0] + off; *(uint64_t *)(head + 8) = ents[2] + off; }
+        }
+        *(uint64_t *)(e + 0x30) = bases[k];
+        *(uint64_t *)(e + 0x38) = 0;
+        *(uint64_t *)(e + 0x40) = sizes[k];
+        int len = 0; while (nms[k][len]) len++;
+        *(uint16_t *)(e + 0x48) = (uint16_t)(len * 2);
+        *(uint16_t *)(e + 0x4A) = (uint16_t)(len * 2 + 2);
+        *(uint64_t *)(e + 0x50) = (uint64_t)nms[k];
+        *(uint16_t *)(e + 0x58) = (uint16_t)(len * 2);
+        *(uint16_t *)(e + 0x5A) = (uint16_t)(len * 2 + 2);
+        *(uint64_t *)(e + 0x60) = (uint64_t)nms[k];
+    }
 
     /* implicit TLS: index 0, array at 0x02000800, block at 0x02002000 */
     uint64_t tlsarray = 0x02000800ULL;
