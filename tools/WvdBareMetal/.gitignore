@@ -1,0 +1,7 @@
+# build artifacts / logs for the bare-metal Bochs harness
+*.o
+*.bin
+*.img
+*.log
+bochs.log
+COM1.log

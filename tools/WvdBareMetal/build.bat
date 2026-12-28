@@ -1,0 +1,26 @@
+@echo off
+set CLANG=C:\Program Files\LLVM\bin\clang.exe
+set LLD=C:\Program Files\LLVM\bin\ld.lld.exe
+set OBJCOPY=C:\Program Files\LLVM\bin\llvm-objcopy.exe
+cd /d G:\workspace\X1XPortal\tools\WvdBareMetal
+
+rem --- boot sector: assemble then LINK at 0x7c00 (resolves ljmp/lgdt) ---
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c bootsector.S -o bootsector.o
+if errorlevel 1 goto fail
+"%LLD%" -T boot.ld -o bootsector.bin bootsector.o
+if errorlevel 1 goto fail
+
+rem --- kernel: linked at 0x10000, _start first ---
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -mno-red-zone -O2 -c kstart.S -o kstart.o
+if errorlevel 1 goto fail
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -mno-red-zone -O2 -c kernel.c -o kernel.o
+if errorlevel 1 goto fail
+"%LLD%" -T linker.ld -o kernel.bin kstart.o kernel.o
+if errorlevel 1 goto fail
+
+echo BUILD_OK
+dir bootsector.bin kernel.bin
+exit /b 0
+:fail
+echo BUILD_FAILED
+exit /b 1
