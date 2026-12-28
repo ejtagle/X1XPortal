@@ -20,9 +20,11 @@ static uint64_t g_fls[64];
 static int g_fls_next = 1;
 static uint64_t g_heap = 0x12000000ULL;
 static uint64_t g_valloc = 0x13000000ULL;
+static uint64_t g_handles_next = 0x6000;
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
+extern uint64_t win_call3(uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 
 static void wputs(const uint16_t *s) {
     if (!s) { kputs("(null)"); return; }
@@ -65,7 +67,7 @@ static uint64_t alloc_data_page(void) {
     zzero(p, 0x1000);
     return p;
 }
-static void map_4k(uint64_t va) {
+static void map_phys_4k(uint64_t va, uint64_t pa) {
     uint64_t *l4 = (uint64_t *)0x300000;
     uint64_t i4 = (va >> 39) & 0x1FF;
     if (!(l4[i4] & 1)) l4[i4] = alloc_pt_page() | 7;
@@ -78,11 +80,37 @@ static void map_4k(uint64_t va) {
     if (!(l2[i2] & 1)) l2[i2] = alloc_pt_page() | 7;
     uint64_t *l1 = (uint64_t *)(l2[i2] & ~0xfffULL);
     uint64_t i1 = (va >> 12) & 0x1FF;
-    if (!(l1[i1] & 1)) l1[i1] = alloc_data_page() | 3;
+    l1[i1] = (pa & ~0xfffULL) | 0x3;
+}
+static void map_4k(uint64_t va) {
+    map_phys_4k(va, alloc_data_page());
+}
+void wv_map_range(uint64_t va, uint64_t pa, uint64_t size) {
+    for (uint64_t o = 0; o < size; o += 0x1000)
+        map_phys_4k(va + o, pa + o);
+}
+
+/* ---- ext namespace: exported functions of the fake system DLLs (id >= 1000) ---- */
+#define WV_EXT_BASE 1000
+#define WV_EXT_MAX 8192
+static const char *wv_ext_names[WV_EXT_MAX];
+void wv_ext_register(uint32_t id, const char *name) {
+    if (id >= WV_EXT_BASE && id < WV_EXT_BASE + WV_EXT_MAX)
+        wv_ext_names[id - WV_EXT_BASE] = name;
 }
 
 uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
 {
+    if (idx >= WV_EXT_BASE) {
+        int k = (int)(idx - WV_EXT_BASE);
+        kputs("[ext] ");
+        kputs((k >= 0 && k < WV_EXT_MAX && wv_ext_names[k]) ? wv_ext_names[k] : "?");
+        kputs(" a0="); kputh(args[0], 16);
+        kputs(" a1="); kputh(args[1], 16);
+        kputs(" a2="); kputh(args[2], 16);
+        kputc('\n');
+        return 0;
+    }
     if (idx < WV_IMPORT_COUNT) {
         kputc('<'); kputs(wv_names[idx]); kputs(">\n");
     }
@@ -158,7 +186,11 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         g_valloc = r + ((args[1] + 0xfffULL) & ~0xfffULL);
         return r;
     }
-    if (idx == WI_VirtualFree) return 1;
+    if (idx == WI_VirtualFree) {
+        kputs("[VF] a0="); kputh(args[0], 16); kputs(" a1="); kputh(args[1], 16);
+        kputs(" a2="); kputh(args[2], 16); kputc('\n');
+        return 1;
+    }
     if (idx == WI_GetProcessHeap) return 0x55550000ULL;
     if (idx == WI_HeapAlloc) {
         uint64_t r = heap_alloc(args[2]);
@@ -255,7 +287,25 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         return 3;
     }
     if (idx == WI_GetFileAttributesW) return 0xFFFFFFFFu;
-    if (idx == WI_IsProcessorFeaturePresent) return 1;
+    if (idx == WI_IsProcessorFeaturePresent) return args[0] == 0x17 ? 0 : 1;  /* PF_FASTFAIL_AVAILABLE */
+    if (idx == WI_InitOnceExecuteOnce) {
+        uint64_t once = args[0], fn = args[1], param = args[2], ctx = args[3];
+        kputs("  InitOnce once="); kputh(once, 16); kputs(" fn="); kputh(fn, 16); kputc('\n');
+        if (*(uint64_t *)once) return 1;   /* already initialized */
+        uint64_t r = win_call3(fn, once, param, ctx);
+        *(uint64_t *)once = 1;
+        kputs("  InitOnce fn returned "); kputh(r, 16); kputc('\n');
+        return 1;
+    }
+    if (idx == WI_TryAcquireSRWLockExclusive) return 1;
+    if (idx == WI_CreateEventW || idx == WI_CreateSemaphoreW) {
+        g_handles_next += 4;
+        return g_handles_next;
+    }
+    if (idx == WI_CloseHandle) return 1;
+    if (idx == WI_SetEvent || idx == WI_ResetEvent) return 1;
+    if (idx == WI_WaitForSingleObject || idx == WI_WaitForSingleObjectEx) return 0;
+    if (idx == WI_ReleaseSemaphore) return 1;
     if (idx == WI_IsDebuggerPresent) return 0;
     if (idx == WI_GetCurrentProcess) return (uint64_t)-1;
     if (idx == WI_GetCurrentThread) return (uint64_t)-2;

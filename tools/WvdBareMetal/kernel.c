@@ -112,7 +112,7 @@ static void teb_install(void) {
     uint64_t ldr = 0x02003000ULL;
     uint64_t ents[3] = { 0x02004000ULL, 0x02004100ULL, 0x02004200ULL };
     uint16_t *nms[3] = { nm_main, nm_k32, nm_nt };
-    uint64_t bases[3] = { 0x180000000ULL, 0x7ff800000000ULL, 0x7ff800001000ULL };
+    uint64_t bases[3] = { 0x180000000ULL, 0x7ff800000000ULL, 0x7ff900000000ULL };
     uint64_t sizes[3] = { 0x50fa000ULL, 0x100000ULL, 0x100000ULL };
     zero_range(0x02004000ULL, 0x1000);
     *(uint32_t *)(ldr + 0) = 0x58;
@@ -208,6 +208,50 @@ static void memcpy_f(uint64_t d, uint64_t s, uint64_t n) {
 static int kstrcmp(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
     return (unsigned char)*a - (unsigned char)*b;
+}
+
+/* ---- fake system DLL images (export tables only) ---- */
+#define FAKE_K32_VA     0x7ff800000000ULL
+#define FAKE_NTDLL_VA   0x7ff900000000ULL
+#define FAKE_K32_PHYS   0x1E000000ULL
+#define FAKE_NTDLL_PHYS 0x1E800000ULL
+#define FAKE_K32_LBA    48000UL
+#define FAKE_NTDLL_LBA  49000UL
+
+extern void wv_map_range(uint64_t va, uint64_t pa, uint64_t size);
+extern void wv_ext_register(uint32_t id, const char *name);
+extern char wv_ext_common[];
+
+static uint32_t g_ext_id = 1000;
+
+static void load_one_fake(uint32_t lba, uint64_t phys, uint64_t va, const char *tag) {
+    uint8_t *hdr = (uint8_t *)phys;
+    if (ata_read_sector(lba, hdr) != 0) { kputs("fake read err\n"); return; }
+    uint32_t pe = *(uint32_t *)(hdr + 0x3c);
+    uint32_t size = *(uint32_t *)(hdr + pe + 24 + 56);
+    uint32_t nsec = (size + 511) / 512;
+    for (uint32_t s = 1; s < nsec; s++)
+        ata_read_sector(lba + s, (void *)(phys + (uint64_t)s * 512));
+    wv_map_range(va, phys, size);
+    uint8_t *opt = hdr + pe + 24;
+    uint32_t er = *(uint32_t *)(opt + 112);
+    uint8_t *exp = hdr + er;
+    uint32_t nn = *(uint32_t *)(exp + 24);
+    uint32_t aof = *(uint32_t *)(exp + 28);
+    uint32_t aon = *(uint32_t *)(exp + 32);
+    uint32_t aono = *(uint32_t *)(exp + 36);
+    for (uint32_t i = 0; i < nn; i++) {
+        uint32_t nm = *(uint32_t *)(hdr + aon + 4 * i);
+        uint16_t ord = *(uint16_t *)(hdr + aono + 2 * i);
+        uint32_t fn = *(uint32_t *)(hdr + aof + 4 * ord);
+        uint8_t *stub = hdr + fn;
+        *(uint32_t *)(stub + 1) = g_ext_id;
+        *(uint64_t *)(stub + 7) = (uint64_t)wv_ext_common;
+        wv_ext_register(g_ext_id, (const char *)(hdr + nm));
+        g_ext_id++;
+    }
+    kputs("fake "); kputs(tag); kputs(" size="); kputh(size, 8);
+    kputs(" names="); kputh(nn, 8); kputs(" nextid="); kputh(g_ext_id, 8); kputc('\n');
 }
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
@@ -312,6 +356,9 @@ void kernel_main(void) {
 
     teb_install();
     kputs("TEB/PEB installed, GS_BASE=0x2000000\n");
+
+    load_one_fake(FAKE_K32_LBA, FAKE_K32_PHYS, FAKE_K32_VA, "kernel32");
+    load_one_fake(FAKE_NTDLL_LBA, FAKE_NTDLL_PHYS, FAKE_NTDLL_VA, "ntdll");
 
     kputs("after bind. now TLS callback...\n");
     uint32_t tls_rva = *(uint32_t *)(iopt + 112 + 8 * 9);
