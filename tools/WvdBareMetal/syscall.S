@@ -9,6 +9,10 @@ syscall_entry:
     movq %r11, sys_saved_r11(%rip)      /* saved RFLAGS */
     movq %rdi, sys_saved_rdi(%rip)
     movq %rsi, sys_saved_rsi(%rip)
+    movq %rdx, sys_saved_rdx(%rip)
+    movq %r8, sys_saved_r8(%rip)
+    movq %r9, sys_saved_r9(%rip)
+    movq %r10, sys_saved_r10(%rip)
     subq $160, %rsp
     movdqu %xmm6, 0(%rsp)
     movdqu %xmm7, 16(%rsp)
@@ -42,6 +46,10 @@ syscall_entry:
     addq $160, %rsp
     movq sys_saved_rdi(%rip), %rdi
     movq sys_saved_rsi(%rip), %rsi
+    movq sys_saved_rdx(%rip), %rdx
+    movq sys_saved_r8(%rip), %r8
+    movq sys_saved_r9(%rip), %r9
+    movq sys_saved_r10(%rip), %r10
     movq sys_saved_rcx(%rip), %rcx
     movq sys_saved_r11(%rip), %r11
     pushq $0x10                         /* SS */
@@ -53,8 +61,14 @@ syscall_entry:
 
     .bss
     .align 8
+    .globl sys_saved_rsp
 sys_saved_rsp: .quad 0
+    .globl sys_saved_rcx
 sys_saved_rcx: .quad 0
 sys_saved_r11: .quad 0
 sys_saved_rdi: .quad 0
 sys_saved_rsi: .quad 0
+sys_saved_rdx: .quad 0
+sys_saved_r8: .quad 0
+sys_saved_r9: .quad 0
+sys_saved_r10: .quad 0

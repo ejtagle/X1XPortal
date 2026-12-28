@@ -279,8 +279,12 @@ extern void host_set_cdm(uint64_t cdm);
 extern int host_get_init(void);
 extern int host_pump(void);
 extern uint32_t host_get_msg_len(void);
+extern uint64_t host_get_msg_ptr(void);
+extern int host_get_msg_count(void);
 extern char wv_gethost_thunk[];
 extern char syscall_entry[];
+extern uint64_t sys_saved_rsp;
+extern uint64_t sys_saved_rcx;
 extern uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
 
 uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
@@ -289,6 +293,9 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     kputs(" a2="); kputh(a2, 16);
     kputs(" a3="); kputh(a3, 16);
     kputs(" a4="); kputh(a4, 16);
+    kputs(" a5="); kputh(*(uint64_t *)(sys_saved_rsp + 0x50), 16);
+    kputs(" rip="); kputh(sys_saved_rcx, 16);
+    kputs(" rsp="); kputh(sys_saved_rsp, 16);
     kputc('\n');
     if (nr == 0xb7 && a2 >= 0x200000 && a2 < 0x220000) {
         for (int i = 0; i < 0x100; i++) ((uint8_t *)a2)[i] = 0;
@@ -301,7 +308,19 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
         if (a4) *(uint32_t *)a4 = 2;
         kputs("  SystemKernelDebuggerInformation -> enabled=0 notpresent=1\n");
     }
+    if (nr == 0x12a) {                 /* NtQueryInformationProcess(handle, class, buf, len, ...) */
+        kputs("  NtQueryInformationProcess class="); kputh(a2, 4);
+        kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
+        if (a2 == 7 && a3) *(uint64_t *)a3 = 0;   /* ProcessDebugPort = 0 */
+    }
     return 0;
+}
+
+static void hex_dump(const uint8_t *p, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        kputc("0123456789abcdef"[p[i] >> 4]);
+        kputc("0123456789abcdef"[p[i] & 15]);
+    }
 }
 
 static uint64_t rdmsr64(uint32_t msr) {
@@ -472,6 +491,24 @@ void kernel_main(void) {
         for (int i = 0; i < 50 && host_get_init() == 0; i++) host_pump();
         kputs("host init state after pump="); kputh((uint64_t)(int64_t)host_get_init(), 16); kputc('\n');
         kputs("host msg len="); kputh(host_get_msg_len(), 8); kputc('\n');
+
+        static const uint8_t tears_pssh[] = {
+            0x00,0x00,0x00,0x44,0x70,0x73,0x73,0x68,0x00,0x00,0x00,0x00,0xed,0xef,0x8b,0xa9,
+            0x79,0xd6,0x4a,0xce,0xa3,0xc8,0x27,0xdc,0xd5,0x1d,0x21,0xed,0x00,0x00,0x00,0x24,
+            0x08,0x01,0x12,0x01,0x35,0x1a,0x0d,0x77,0x69,0x64,0x65,0x76,0x69,0x6e,0x65,0x5f,
+            0x74,0x65,0x73,0x74,0x22,0x0a,0x32,0x30,0x31,0x35,0x5f,0x74,0x65,0x61,0x72,0x73,
+            0x7a,0x02,0x53,0x44 };
+        kputs("calling CreateSession(promise=1, Temporary, Cenc, tears PSSH 68)...\n");
+        uint64_t csr = win_call6(vt[3], cdm, 1, 0, 0, (uint64_t)tears_pssh, 68);
+        kputs("CreateSession returned "); kputh(csr, 16); kputc('\n');
+        for (int i = 0; i < 400 && host_get_msg_count() == 0; i++) host_pump();
+        kputs("msg count="); kputh(host_get_msg_count(), 8);
+        kputs(" msg len="); kputh(host_get_msg_len(), 8); kputc('\n');
+        if (host_get_msg_len()) {
+            kputs("CHALLENGE_HEX:");
+            hex_dump((const uint8_t *)host_get_msg_ptr(), host_get_msg_len());
+            kputc('\n');
+        }
     }
 
     kputs("KDONE\n");
