@@ -52,6 +52,10 @@ syscall_entry:
     movq sys_saved_r10(%rip), %r10
     movq sys_saved_rcx(%rip), %rcx
     movq sys_saved_r11(%rip), %r11
+    cmpb $0, sys_trace_on(%rip)
+    je 2f
+    orq $0x100, %r11                    /* TF: single-step after this syscall */
+2:
     pushq $0x10                         /* SS */
     pushq sys_saved_rsp(%rip)           /* RSP */
     pushq %r11                          /* RFLAGS */

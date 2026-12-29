@@ -91,6 +91,16 @@ void exception_report(uint64_t vec, uint64_t *sp) {
         if (v >= 0x180000000ULL && v < 0x181000000ULL) { kputc(' '); kputh(v, 16); }
     }
     kputc('\n');
+    {
+        extern uint64_t g_db_count;
+        uint64_t dn = g_db_count;
+        kputs("DBTRACE n="); kputh(dn, 16); kputc('\n');
+        uint64_t start = dn > 400 ? dn - 400 : 0;
+        for (uint64_t i = start; i < dn; i++) {
+            kputs("DT "); kputh(((volatile uint64_t *)0x1FC00000ULL)[i * 2], 16);
+            kputc(' '); kputh(((volatile uint64_t *)0x1FC00000ULL)[i * 2 + 1], 16); kputc('\n');
+        }
+    }
     kputs("LOWMEM:");
     for (int i = 0; i < 32; i++) { kputc(' '); kputh(*(uint64_t *)((uint64_t)i * 8), 16); }
     kputc('\n');
@@ -296,6 +306,7 @@ extern uint64_t sys_saved_rsp;
 extern uint64_t sys_saved_rcx;
 extern uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
 
+extern volatile uint64_t sys_trace_on;
 uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4) {
     kputs("[syscall] nr="); kputh(nr, 8);
     kputs(" a1="); kputh(a1, 16);
@@ -321,8 +332,26 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
         kputs("  NtQueryInformationProcess class="); kputh(a2, 4);
         kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
         if (a2 == 7 && a3) *(uint64_t *)a3 = 0;   /* ProcessDebugPort = 0 */
+        sys_trace_on = 1;                          /* single-step trace from here */
     }
     return 0;
+}
+
+volatile uint64_t sys_trace_on = 0;
+uint64_t g_db_count = 0;
+
+void db_handler(uint64_t vec, uint64_t *frame) {
+    (void)vec;
+    uint64_t rip = frame[1];       /* frame: [vec][RIP][CS][RFLAGS][RSP][SS] */
+    if (g_db_count < 250000) {
+        ((volatile uint64_t *)0x1FC00000ULL)[g_db_count * 2] = rip;
+        ((volatile uint64_t *)0x1FC00000ULL)[g_db_count * 2 + 1] = frame[4];
+    }
+    g_db_count++;
+    if (g_db_count >= 250000) {
+        sys_trace_on = 0;
+        frame[3] &= ~0x100ULL;     /* clear TF -> stop single-stepping */
+    }
 }
 
 static void hex_dump(const uint8_t *p, uint32_t n) {

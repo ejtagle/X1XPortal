@@ -3,6 +3,8 @@
     .globl ex_regs
     .align 8
 ex_regs: .zero 128
+    .globl db_frame
+db_frame: .quad 0
     .text
     .globl isr_table
     .align 8
@@ -1048,8 +1050,33 @@ isr_common:
     movq %r14, ex_regs+104(%rip)
     movq %r15, ex_regs+112(%rip)
     movq (%rsp), %rdi        # vector number
+    cmpq $1, %rdi
+    je db_path
     movq %rsp, %rsi          # frame
     andq $-16, %rsp
     call exception_report
 1:  hlt
     jmp 1b
+db_path:
+    movq %rsp, db_frame(%rip)
+    movq %rsp, %rsi
+    andq $-16, %rsp
+    call db_handler
+    movq db_frame(%rip), %rsp
+    addq $8, %rsp            # drop the pushed vector, frame starts at RIP
+    movq ex_regs+0(%rip), %rax
+    movq ex_regs+8(%rip), %rbx
+    movq ex_regs+16(%rip), %rcx
+    movq ex_regs+24(%rip), %rdx
+    movq ex_regs+32(%rip), %rsi
+    movq ex_regs+40(%rip), %rdi
+    movq ex_regs+48(%rip), %rbp
+    movq ex_regs+56(%rip), %r8
+    movq ex_regs+64(%rip), %r9
+    movq ex_regs+72(%rip), %r10
+    movq ex_regs+80(%rip), %r11
+    movq ex_regs+88(%rip), %r12
+    movq ex_regs+96(%rip), %r13
+    movq ex_regs+104(%rip), %r14
+    movq ex_regs+112(%rip), %r15
+    iretq
