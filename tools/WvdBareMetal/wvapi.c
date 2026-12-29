@@ -173,6 +173,21 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         kputs(" a1="); kputh(args[1], 16);
         kputs(" a2="); kputh(args[2], 16);
         kputc('\n');
+        if (wv_streq(nm, "RtlCaptureStackBackTrace")) {
+            uint32_t skip = (uint32_t)args[0];
+            uint32_t cap = (uint32_t)args[1];
+            uint64_t *bt = (uint64_t *)args[2];
+            uint64_t rsp = args[4];
+            uint32_t cnt = 0;
+            for (uint32_t i = 0; i < 0x800 && cnt < cap && cnt < 8; i++) {
+                uint64_t v = *(uint64_t *)(rsp + i * 8);
+                if (v >= 0x180000000ULL && v < 0x181000000ULL) {
+                    if (skip) { skip--; continue; }
+                    bt[cnt++] = v;
+                }
+            }
+            return cnt;
+        }
         if (wv_streq(nm, "GetFinalPathNameByHandleW")) {
             uint16_t *buf = (uint16_t *)args[1];
             uint32_t cch = (uint32_t)args[2];
@@ -207,6 +222,16 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         kputc('\n');
     }
 
+    if (idx < WV_IMPORT_COUNT && wv_streq(wv_names[idx], "QueryDosDeviceW")) {
+        uint16_t *out = (uint16_t *)args[1];
+        uint32_t mx = (uint32_t)args[2];
+        const char *tgt = "\\Device\\HarddiskVolume2";
+        uint32_t n = 0; while (tgt[n]) n++;
+        uint32_t o = 0;
+        while (o < n && o + 1 < mx) { out[o] = (uint16_t)(uint8_t)tgt[o]; o++; }
+        if (mx) out[o] = 0;
+        return o + 1;
+    }
     if (idx == 197) {   /* extra: ProcessPrng(buf, len) from bcryptprimitives */
         uint8_t *p = (uint8_t *)args[0];
         uint64_t n = args[1];
