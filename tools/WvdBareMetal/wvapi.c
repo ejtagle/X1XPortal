@@ -34,6 +34,7 @@ static uint64_t g_tjbuf[8];
 static uint64_t g_thr_oldgs = 0;
 static int g_in_worker = 0;
 static int g_worker_stop_on_opt = 1;
+static int g_timer_pump_enabled = 0;   /* experiment: pump timers from wv_dispatch */
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
@@ -155,7 +156,7 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         g_in_worker = 0;
         wv_longjmp(g_tjbuf, 1);
     }
-    { extern void wv_timer_pump(void); wv_timer_pump(); }
+    { extern void wv_timer_pump(void); if (g_timer_pump_enabled) wv_timer_pump(); }
     if (idx >= 10000 && idx < 10050) return host_dispatch(idx - 10000, args);
     if (idx == 10050) return host_dispatch(50, args);
     if (idx >= 10100 && idx < 10108) return buf_dispatch(idx - 10100, args);

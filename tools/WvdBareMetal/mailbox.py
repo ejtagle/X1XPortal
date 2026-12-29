@@ -93,7 +93,7 @@ def main():
     print('mailbox written at LBA', LBA, 'total', 16 + len(body))
 
     # watch the guest pick it up
-    r = wait_for(lambda s: ('UpdateSession returned' in s) or None, 180)
+    r = wait_for(lambda s: ('UpdateSession returned' in s) or None, 420)
     s = e9text()
     print('log len', len(s))
     for l in s.split('\n'):
