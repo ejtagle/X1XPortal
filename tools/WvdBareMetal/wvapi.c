@@ -21,6 +21,7 @@ static int g_fls_next = 1;
 static uint64_t g_heap = 0x12000000ULL;
 static uint64_t g_valloc = 0x13000000ULL;
 static uint64_t g_handles_next = 0x6000;
+static int g_run_thread_sync = 0;   /* 1 = run worker threads synchronously (experimental; traps) */
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
@@ -346,9 +347,18 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         return g_handles_next;
     }
     if (idx == WI_CreateThread) {
+        uint64_t start = args[2];                /* lpStartAddress */
+        uint64_t param = args[3];                /* lpParameter */
         uint64_t tidp = sarg(args, 6);          /* lpThreadId */
         if (tidp) *(uint32_t *)tidp = 2;
         g_handles_next += 4;
+        kputs("[thread] CreateThread start="); kputh(start, 16);
+        kputs(" param="); kputh(param, 16); kputc('\n');
+        if (start && g_run_thread_sync) {
+            /* run the worker synchronously (we have no real scheduler) */
+            uint64_t rr = win_call3(start, param, 0, 0);
+            kputs("[thread] start returned "); kputh(rr, 16); kputc('\n');
+        }
         return g_handles_next;                   /* fake thread handle */
     }
     if (idx == WI_CloseHandle) return 1;
