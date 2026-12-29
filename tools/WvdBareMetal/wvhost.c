@@ -50,7 +50,7 @@ static uint32_t g_resolve_promise = 0;
 static uint64_t g_sess_ptr = 0; static uint32_t g_sess_len = 0;
 static uint64_t g_msg_ptr = 0; static uint32_t g_msg_len = 0; static int g_msg_count = 0;
 static uint64_t g_now_ms = 1000000;
-static uint64_t g_wall_base = 1700000000ULL;
+static uint64_t g_wall_base = 1798515000ULL; /* ~2026-12-29 (current wall clock) */
 
 struct Buf { uint64_t vtbl; uint64_t data; uint32_t cap; uint32_t size; };
 
