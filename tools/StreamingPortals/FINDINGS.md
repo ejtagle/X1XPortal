@@ -2318,3 +2318,6 @@ dump device key when generated.
   CDM encrypts it, or find which API result the CDM uses to decide to include
   the signed binary info.
 * All code/findings committed up to 0b582fd; goal remains active.
+
+### Round 108 — no code change (context exhausted); state: privacy request emitted (2284 B), licence field10=0 -> reject sys22; next: scan memory for plaintext ClientIdentification (widevine_cdm_version) and inspect/patch vmp_data.
+
