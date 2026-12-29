@@ -407,6 +407,10 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
             } else {
                 wv_wrmsr(0xC0000101, g_thr_oldgs);
                 kputs("[thread] worker stopped after engaging optional\n");
+                /* force optional#2 engaged (only used as a boolean) */
+                *(uint32_t *)(0x1815cfda8ULL + 0x10) = 0;
+                *(uint8_t *)(0x1815cfda8ULL + 0x14) = 1;
+                kputs("[thread] forced optional2 = 0\n");
             }
         }
         return g_handles_next;                   /* fake thread handle */
