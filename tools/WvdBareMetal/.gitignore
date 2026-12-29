@@ -6,3 +6,7 @@
 bochs.log
 COM1.log
 *.lock
+dbg_*.txt
+dbg_log.txt
+dbg_out.txt
+dbg_err.txt
