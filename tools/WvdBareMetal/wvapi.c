@@ -25,6 +25,9 @@ static int g_run_thread_sync = 0;   /* 1 = run worker threads synchronously (exp
 int wv_run_deferred_threads = 0;    /* 1 = call wv_run_pending_thread() after InitializeCdmModule_4 */
 static uint64_t g_thr_fn[8], g_thr_param[8];
 static int g_nthr = 0, g_thr_ran = 0;
+static int g_run_thread_with_teb = 0;  /* experiment: worker with own TEB+TLS copy */
+static uint64_t wv_rdmsr(uint32_t msr) { uint32_t lo, hi; asm volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(msr)); return ((uint64_t)hi << 32) | lo; }
+static void wv_wrmsr(uint32_t msr, uint64_t v) { asm volatile("wrmsr"::"c"(msr),"a"((uint32_t)v),"d"((uint32_t)(v >> 32))); }
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
@@ -362,6 +365,27 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
             /* run the worker synchronously (we have no real scheduler) */
             uint64_t rr = win_call3(start, param, 0, 0);
             kputs("[thread] start returned "); kputh(rr, 16); kputc('\n');
+        }
+        if (start && g_run_thread_with_teb) {
+            /* give the worker its own TEB + TLS copy (GS_BASE switch) */
+            uint64_t oldgs = wv_rdmsr(0xC0000101);
+            uint64_t teb2 = alloc_data_page();
+            uint8_t *s = (uint8_t *)0x2000000, *d = (uint8_t *)teb2;
+            for (int i2 = 0; i2 < 0x1000; i2++) d[i2] = s[i2];
+            uint64_t arr2 = alloc_data_page();
+            uint64_t blk2 = alloc_data_page();
+            uint64_t curarr = *(uint64_t *)(0x2000000ULL + 0x58);
+            uint64_t curblk = curarr ? *(uint64_t *)curarr : 0;
+            if (curblk) { uint8_t *b = (uint8_t *)curblk, *c = (uint8_t *)blk2;
+                          for (int i2 = 0; i2 < 0x1000; i2++) c[i2] = b[i2]; }
+            *(uint64_t *)arr2 = blk2;
+            *(uint64_t *)(teb2 + 0x58) = arr2;
+            *(uint64_t *)(teb2 + 0x30) = teb2;
+            kputs("[thread] own TEB="); kputh(teb2, 16); kputs(" tls="); kputh(blk2, 16); kputc('\n');
+            wv_wrmsr(0xC0000101, teb2);
+            uint64_t rr2 = win_call3(start, param, 0, 0);
+            wv_wrmsr(0xC0000101, oldgs);
+            kputs("[thread] own-teb start returned "); kputh(rr2, 16); kputc('\n');
         }
         return g_handles_next;                   /* fake thread handle */
     }
