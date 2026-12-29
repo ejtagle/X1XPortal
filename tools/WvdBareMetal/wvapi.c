@@ -210,6 +210,18 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
                 case 0x7005: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\WidevineCdm\\_platform_specific\\win_x64\\widevinecdm.dll"; break;
                 case 0x7006: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\WidevineCdm\\_platform_specific\\win_x64\\widevinecdm.dll.sig"; break;
             }
+            /* round 152: the CDM calls with flags=0xa = VOLUME_NAME_NT|FILE_NAME_OPENED and
+               expects an NT device path ("\Device\HarddiskVolume2\...") to compare with the
+               QueryDosDeviceW("C:") result. */
+            if ((args[3] & 0x2) && p[0]) {
+                static char ntbuf[400];
+                const char *pre = "\\Device\\HarddiskVolume2";
+                uint32_t a = 0;
+                while (pre[a]) { ntbuf[a] = pre[a]; a++; }
+                for (uint32_t q = 6; p[q]; q++) ntbuf[a++] = p[q];
+                ntbuf[a] = 0;
+                p = ntbuf;
+            }
             uint32_t n = 0; while (p[n]) n++;
             uint32_t o = 0;
             while (o < n && o + 1 < cch) { buf[o] = (uint16_t)(uint8_t)p[o]; o++; }
