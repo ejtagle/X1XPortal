@@ -236,6 +236,7 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         uint16_t *out = (uint16_t *)args[1];
         uint32_t mx = (uint32_t)args[2];
         const uint16_t *dn = (const uint16_t *)args[0];
+        { static int qdn; if (qdn < 8) { kputs("QDDin:"); for (int qi=0; qi<24 && dn && dn[qi]; qi++) kputc((char)dn[qi]); kputc(10); qdn++; } }
         if (!dn || (dn[0] | 0x20) != 'c' || dn[1] != ':') return 0;   /* only C: exists */
         const char *tgt = "\\Device\\HarddiskVolume2";
         uint32_t n = 0; while (tgt[n]) n++;
