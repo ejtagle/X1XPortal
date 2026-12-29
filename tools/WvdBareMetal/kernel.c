@@ -561,7 +561,10 @@ void kernel_main(void) {
             uint64_t *e = (uint64_t *)(hp + i * 24);
             e[0] = (uint64_t)p0; e[1] = 0x7001 + i * 2; e[2] = 0x7002 + i * 2;
         }
-        { extern void wv_unmap_4k_export(uint64_t va); wv_unmap_4k_export(path_va); }
+        { extern void wv_unmap_4k_export(uint64_t va);
+          wv_unmap_4k_export(path_va);
+          { volatile uint16_t zz = *(volatile uint16_t *)path_va; (void)zz; }  /* self-test: expect #PF + PF-RECOVER */
+          wv_unmap_4k_export(path_va); }   /* trap again for the CDM */
         uint64_t vr = win_call3(0x1801d5050ULL, (uint64_t)hp, 3, 0);
         kputs("VerifyCdmHost_0 returned "); kputh(vr, 16); kputc('\n');
     }

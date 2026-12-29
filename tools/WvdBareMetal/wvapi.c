@@ -135,6 +135,7 @@ static void unmap_4k(uint64_t va) {
     uint64_t *l1 = (uint64_t *)(l2[i2] & ~0xfffULL);
     uint64_t i1 = (va >> 12) & 0x1FF;
     l1[i1] = 0;
+    asm volatile("invlpg (%0)" :: "r"(va) : "memory");   /* round 156: flush TLB */
 }
 static void map_4k(uint64_t va) {
     /* Windows: MEM_COMMIT on already-committed pages preserves contents. */
