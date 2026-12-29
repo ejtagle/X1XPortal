@@ -255,7 +255,7 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         uint32_t o = 0;
         while (o < n && o + 1 < mx) { out[o] = (uint16_t)(uint8_t)tgt[o]; o++; }
         if (mx) out[o] = 0;
-        return o + 1;
+        return o;   /* round 153: QueryDosDeviceW returns chars written, NOT including the null */
     }
     if (idx == 197) {   /* extra: ProcessPrng(buf, len) from bcryptprimitives */
         uint8_t *p = (uint8_t *)args[0];
