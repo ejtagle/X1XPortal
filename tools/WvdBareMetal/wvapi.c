@@ -193,6 +193,9 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
                     bt[cnt++] = v;
                 }
             }
+            /* round 150: synthetic chrome.exe frame after the CDM frames -> chain [2,0] */
+            if (cnt < cap) bt[cnt++] = 0x140001234ULL;
+            kputs("BT n="); kputh(cnt, 4); kputc('\n');
             return cnt;
         }
         if (wv_streq(nm, "GetFinalPathNameByHandleW")) {
@@ -391,9 +394,13 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         return IMAGE_BASE_ADDR;
     if (idx == WI_GetModuleFileNameW) {
         uint16_t *p = (uint16_t *)args[1];
-        const uint16_t s[] = {'C',':','\\','w','i','d','e','v','i','n','e','c','d','m','.','d','l','l',0};
-        if (p) for (int i = 0; i < 18; i++) p[i] = s[i];
-        return 18;
+        const char *s = (args[0] == 0)
+            ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+            : "C:\\widevinecdm.dll";
+        uint32_t n = 0;
+        while (s[n]) { if (p) p[n] = (uint16_t)(uint8_t)s[n]; n++; }
+        if (p) p[n] = 0;
+        return n;
     }
     if (idx == WI_GetTempPathW || idx == WI_GetCurrentDirectoryW) {
         uint16_t *p = (uint16_t *)args[1];
@@ -689,4 +696,15 @@ void wv_scan_blob(const uint8_t *pat, uint32_t plen, uint64_t lo, uint64_t hi) {
         }
     }
     kputs("BDONE "); kputh((uint64_t)hits, 8); kputc('\n');
+}
+
+
+/* round 150: helpers for mapping the forged chrome.exe image */
+void wv_map_fixed(uint64_t va, uint64_t pa, uint64_t size) {
+    for (uint64_t o = 0; o < size; o += 0x1000) map_phys_4k(va + o, pa + o);
+}
+uint64_t wv_alloc_phys(uint64_t pages) {
+    uint64_t r = (g_phys_next + 0xfff) & ~0xfffULL;
+    g_phys_next = r + pages * 0x1000;
+    return r;
 }

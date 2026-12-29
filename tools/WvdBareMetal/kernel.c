@@ -98,6 +98,34 @@ static void idt_install(void) {
 }
 
 /* ---- fake TEB/PEB + GS_BASE (for __chkstk gs:[0x10], TLS etc.) ---- */
+int ata_read_sector(uint32_t lba, void *dst);
+static void load_chrome_exe(void) {
+    extern uint64_t wv_alloc_phys(uint64_t pages);
+    extern void wv_map_fixed(uint64_t va, uint64_t pa, uint64_t size);
+    const uint32_t szf = 4819096;
+    uint8_t *tmp = (uint8_t *)0x1D000000ULL;
+    for (uint32_t s = 0; s < (szf + 511) / 512; s++) ata_read_sector(65536 + s, tmp + s * 512);
+    uint32_t e = *(uint32_t *)(tmp + 0x3c);
+    uint16_t nsec = *(uint16_t *)(tmp + e + 6);
+    uint16_t optsz = *(uint16_t *)(tmp + e + 20);
+    uint32_t opt = e + 24;
+    uint32_t sz = *(uint32_t *)(tmp + opt + 56);
+    uint32_t hdrsz = *(uint32_t *)(tmp + opt + 60);
+    uint64_t ib = 0x140000000ULL;
+    uint64_t pa = wv_alloc_phys((sz + 0xfff) / 0x1000);
+    wv_map_fixed(ib, pa, (sz + 0xfff) & ~0xfffULL);
+    zero_range(pa, sz);
+    memcpy_f(ib, (uint64_t)tmp, hdrsz);
+    uint8_t *sh = tmp + e + 24 + optsz;
+    for (int i = 0; i < nsec; i++) {
+        uint32_t va = *(uint32_t *)(sh + 40 * i + 12);
+        uint32_t rawsz = *(uint32_t *)(sh + 40 * i + 16);
+        uint32_t rawptr = *(uint32_t *)(sh + 40 * i + 20);
+        if (rawsz) memcpy_f(ib + va, (uint64_t)(tmp + rawptr), rawsz);
+    }
+    kputs("chrome.exe mapped at 0x140000000, SizeOfImage="); kputh(sz, 8); kputc('\n');
+}
+
 static void teb_install(void) {
     zero_range(0x02000000ULL, 0x4000);
     uint64_t teb = 0x02000000ULL;
@@ -115,25 +143,27 @@ static void teb_install(void) {
     static uint16_t nm_main[] = {'w','i','d','e','v','i','n','e','c','d','m','.','d','l','l',0};
     static uint16_t nm_k32[]  = {'K','E','R','N','E','L','3','2','.','D','L','L',0};
     static uint16_t nm_nt[]   = {'n','t','d','l','l','.','d','l','l',0};
+    /* round 150: a chrome.exe module entry (not loaded code; only for module lookup) */
+    static uint16_t nm_chr[]  = {'c','h','r','o','m','e','.','e','x','e',0};
     uint64_t ldr = 0x02003000ULL;
-    uint64_t ents[3] = { 0x02004000ULL, 0x02004100ULL, 0x02004200ULL };
-    uint16_t *nms[3] = { nm_main, nm_k32, nm_nt };
-    uint64_t bases[3] = { 0x180000000ULL, 0x7ff800000000ULL, 0x7ff900000000ULL };
-    uint64_t sizes[3] = { 0x50fa000ULL, 0x100000ULL, 0x100000ULL };
+    uint64_t ents[4] = { 0x02004000ULL, 0x02004100ULL, 0x02004200ULL, 0x02004400ULL };
+    uint16_t *nms[4] = { nm_main, nm_k32, nm_nt, nm_chr };
+    uint64_t bases[4] = { 0x180000000ULL, 0x7ff800000000ULL, 0x7ff900000000ULL, 0x140000000ULL };
+    uint64_t sizes[4] = { 0x50fa000ULL, 0x100000ULL, 0x100000ULL, 0x4c0000ULL };
     zero_range(0x02004000ULL, 0x1000);
     *(uint32_t *)(ldr + 0) = 0x58;
     *(uint8_t *)(ldr + 4) = 1;
     *(uint64_t *)(peb + 0x18) = ldr;
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 4; k++) {
         uint8_t *e = (uint8_t *)ents[k];
         for (int li = 0; li < 3; li++) {
             uint64_t off = (uint64_t)li * 0x10;
             uint64_t head = ldr + 0x10 + off;
-            uint64_t fl = (k < 2) ? ents[k + 1] + off : head;
+            uint64_t fl = (k < 3) ? ents[k + 1] + off : head;
             uint64_t bl = (k > 0) ? ents[k - 1] + off : head;
             *(uint64_t *)(e + off) = fl;
             *(uint64_t *)(e + off + 8) = bl;
-            if (k == 0) { *(uint64_t *)head = ents[0] + off; *(uint64_t *)(head + 8) = ents[2] + off; }
+            if (k == 0) { *(uint64_t *)head = ents[0] + off; *(uint64_t *)(head + 8) = ents[3] + off; }
         }
         *(uint64_t *)(e + 0x30) = bases[k];
         *(uint64_t *)(e + 0x38) = 0;
@@ -145,6 +175,22 @@ static void teb_install(void) {
         *(uint16_t *)(e + 0x58) = (uint16_t)(len * 2);
         *(uint16_t *)(e + 0x5A) = (uint16_t)(len * 2 + 2);
         *(uint64_t *)(e + 0x60) = (uint64_t)nms[k];
+    }
+
+    /* round 150: forge the process image as chrome.exe (native 9.9 trick) */
+    *(uint64_t *)(peb + 0x10) = 0x140000000ULL;   /* ImageBaseAddress = mapped chrome.exe */
+    {
+        uint64_t pp = 0x02007000ULL;
+        zero_range(pp, 0x400);
+        *(uint64_t *)(peb + 0x20) = pp;              /* ProcessParameters */
+        uint16_t *ip = (uint16_t *)0x02007800ULL;
+        const char *ps = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+        int pn = 0; while (ps[pn]) pn++;
+        for (int i = 0; i < pn; i++) ip[i] = (uint16_t)(uint8_t)ps[i];
+        ip[pn] = 0;
+        *(uint16_t *)(pp + 0x60) = (uint16_t)(pn * 2);      /* ImagePathName.Length */
+        *(uint16_t *)(pp + 0x62) = (uint16_t)(pn * 2 + 2);  /* MaximumLength */
+        *(uint64_t *)(pp + 0x68) = (uint64_t)ip;            /* Buffer */
     }
 
     /* implicit TLS: index 0, array at 0x02000800, block at 0x02002000 */
@@ -461,6 +507,7 @@ void kernel_main(void) {
     uint8_t *iopt = img + (opt - raw);
     bind_imports(img, iopt);
 
+    load_chrome_exe();
     teb_install();
 
     load_one_fake(FAKE_K32_LBA, FAKE_K32_PHYS, FAKE_K32_VA, "kernel32");
