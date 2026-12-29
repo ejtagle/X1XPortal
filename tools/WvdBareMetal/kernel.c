@@ -169,7 +169,7 @@ static int ata_wait_ready(void) {
     }
     return -1;
 }
-static int ata_read_sector(uint32_t lba, void *dst) {
+int ata_read_sector(uint32_t lba, void *dst) {
     int st = ata_wait_ready();
     if (st < 0 || (st & 0x01)) return -1;
     outb(ATA_BASE + 6, (uint8_t)(0xE0 | ((lba >> 24) & 0x0F)));
@@ -356,7 +356,7 @@ void db_handler(uint64_t vec, uint64_t *frame) {
     /* TF single-step tracing removed (detectable anti-debug; not used). */
 }
 
-static void hex_dump(const uint8_t *p, uint32_t n) {
+void hex_dump(const uint8_t *p, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         kputc("0123456789abcdef"[p[i] >> 4]);
         kputc("0123456789abcdef"[p[i] & 15]);
@@ -421,16 +421,7 @@ void kernel_main(void) {
     idt_install();
     kputs("IDT installed\n");
 
-    uint64_t cr0, cr3, cr4;
-    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    kputs("CR0="); kputh(cr0, 16); kputc('\n');
-    kputs("CR3="); kputh(cr3, 16); kputc('\n');
-    kputs("CR4="); kputh(cr4, 16); kputc('\n');
-
     map_image();
-    kputs("image mapped at 0x180000000 -> phys 0x4000000\n");
 
     zero_range(IMAGE_PHYS, 0x50fa000ULL);
 
@@ -441,7 +432,6 @@ void kernel_main(void) {
             break;
         }
     }
-    kputs("dll read done\n");
 
     /* keep a raw copy at 0x10000000, then build the loaded image from it */
     memcpy_f(RAW_BUF, IMAGE_PHYS, DLL_SIZE);
@@ -453,8 +443,6 @@ void kernel_main(void) {
     uint16_t optsz = *(uint16_t *)(raw + pe + 20);
     uint8_t *opt = raw + pe + 24;
     uint32_t size_hdr = *(uint32_t *)(opt + 60);
-    kputs("nsec="); kputh(nsec, 4); kputs(" optsz="); kputh(optsz, 4);
-    kputs(" sizehdr="); kputh(size_hdr, 8); kputc('\n');
 
     /* zero the image, then copy the headers and every section to its RVA */
     zero_range(IMAGE_PHYS, 0x50fa000ULL);
@@ -466,10 +454,7 @@ void kernel_main(void) {
         uint32_t va = *(uint32_t *)(s + 12);
         uint32_t rawsz = *(uint32_t *)(s + 16);
         uint32_t rawptr = *(uint32_t *)(s + 20);
-        kputs("sec "); kputc((char)s[0]); kputc((char)s[1]); kputc((char)s[2]); kputc((char)s[3]);
-        kputs(" va="); kputh(va, 8); kputs(" rawsz="); kputh(rawsz, 8);
         if (rawsz) memcpy_f(IMAGE_BASE + va, RAW_BUF + rawptr, rawsz);
-        kputc('\n');
     }
 
     /* the optional header copy inside the image is at img + (opt - raw) */
@@ -477,32 +462,23 @@ void kernel_main(void) {
     bind_imports(img, iopt);
 
     teb_install();
-    kputs("TEB/PEB installed, GS_BASE=0x2000000\n");
 
     load_one_fake(FAKE_K32_LBA, FAKE_K32_PHYS, FAKE_K32_VA, "kernel32");
     load_one_fake(FAKE_NTDLL_LBA, FAKE_NTDLL_PHYS, FAKE_NTDLL_VA, "ntdll");
 
-    kputs("after bind. now TLS callback...\n");
     uint32_t tls_rva = *(uint32_t *)(iopt + 112 + 8 * 9);
     if (tls_rva) {
         uint64_t cb = *(uint64_t *)(img + tls_rva + 24);
-        kputs("tls callbacks="); kputh(cb, 16); kputc('\n');
         if (cb) {
             uint64_t fn = *(uint64_t *)cb;
-            kputs("calling tls cb "); kputh(fn, 16); kputc('\n');
             uint64_t r = win_call3(fn, IMAGE_BASE, 1, 0);
-            kputs("tls cb returned "); kputh(r, 16); kputc('\n');
         }
     }
 
-    kputs("calling DllMain...\n");
-    kputs("thunk test: calling GetSystemTimeAsFileTime stub directly\n");
     uint64_t rt = win_call3(wv_thunks[WI_GetSystemTimeAsFileTime], 0, 0, 0);
-    kputs("thunk test returned "); kputh(rt, 16); kputc('\n');
 
     uint32_t entry_rva = *(uint32_t *)(img + pe + 24 + 16);
     uint64_t entry = IMAGE_BASE + entry_rva;
-    kputs("entry="); kputh(entry, 16); kputc('\n');
     uint64_t r = win_call3(entry, IMAGE_BASE, 1, 0);
     kputs("DllMain returned "); kputh(r, 16); kputc('\n');
 
@@ -511,7 +487,10 @@ void kernel_main(void) {
     {
         uint8_t *hp = (uint8_t *)0x1F900000ULL;      /* HostFile[3] */
         uint16_t *sp = (uint16_t *)0x1F900200ULL;    /* wide strings */
-        const char *names[3] = { "chrome.exe", "chrome.dll", "widevinecdm.dll" };
+        const char *names[3] = {
+            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            "C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\chrome.dll",
+            "C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\WidevineCdm\\_platform_specific\\win_x64\\widevinecdm.dll" };
         for (int i = 0; i < 3; i++) {
             uint16_t *p0 = sp;
             for (const char *q = names[i]; *q; q++) { *sp++ = (uint16_t)(uint8_t)*q; }
@@ -570,6 +549,15 @@ void kernel_main(void) {
                 kputs("CHALLENGE_HEX:");
                 hex_dump((const uint8_t *)host_get_msg_ptr(), host_get_msg_len());
                 kputc('\n');
+                { extern void wv_scan_needle(const char *needle, uint64_t lo, uint64_t hi);
+                  wv_scan_needle("widevine_cdm_version", 0x315000000000ULL, 0x315000600000ULL); }
+                { static const uint8_t eh[64] = {
+                    0xcf,0x83,0xe1,0x35,0x7e,0xef,0xb8,0xbd,0xf1,0x54,0x28,0x50,0xd6,0x6d,0x80,0x07,
+                    0xd6,0x20,0xe4,0x05,0x0b,0x57,0x15,0xdc,0x83,0xf4,0xa9,0x21,0xd3,0x6c,0xe9,0xce,
+                    0x47,0xd0,0xd1,0x3c,0x5d,0x85,0xf2,0xb0,0xff,0x83,0x18,0xd2,0x87,0x7e,0xec,0x2f,
+                    0x63,0xb9,0x31,0xbd,0x47,0x41,0x7a,0x81,0xa5,0x38,0x32,0x7a,0xf9,0x27,0xda,0x3e };
+                  extern void wv_scan_blob(const uint8_t *pat, uint32_t plen, uint64_t lo, uint64_t hi);
+                  wv_scan_blob(eh, 64, 0x315000000000ULL, 0x315000600000ULL); }
                 kputs("waiting for license mailbox(lba 50000)...\n");
                 uint32_t seq = 0;
                 for (;;) {

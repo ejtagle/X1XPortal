@@ -66,6 +66,11 @@ static uint64_t heap_alloc(uint64_t sz) {    uint64_t r = (g_heap + 15) & ~15ULL
 static inline uint64_t sarg(uint64_t *args, int n) {
     return *(uint64_t *)(args[4] + 40 + 8 * (n - 5));
 }
+static inline uint64_t wv_rdtsc(void) {
+    uint32_t lo, hi;
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
 
 /* ---- on-demand 4 KiB paging for VirtualAlloc(MEM_COMMIT) ---- */
 static uint64_t g_pt_next = 0x1A000000ULL;
@@ -195,12 +200,12 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
             uint32_t cch = (uint32_t)args[2];
             const char *p = "";
             switch (args[0]) {
-                case 0x7001: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"; break;
-                case 0x7002: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe.sig"; break;
-                case 0x7003: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.dll"; break;
-                case 0x7004: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.dll.sig"; break;
-                case 0x7005: p = "C:\\Program Files\\Google\\Chrome\\Application\\widevinecdm.dll"; break;
-                case 0x7006: p = "C:\\Program Files\\Google\\Chrome\\Application\\widevinecdm.dll.sig"; break;
+                case 0x7001: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"; break;
+                case 0x7002: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\chrome.exe.sig"; break;
+                case 0x7003: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\chrome.dll"; break;
+                case 0x7004: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\chrome.dll.sig"; break;
+                case 0x7005: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\WidevineCdm\\_platform_specific\\win_x64\\widevinecdm.dll"; break;
+                case 0x7006: p = "\\\\?\\C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\WidevineCdm\\_platform_specific\\win_x64\\widevinecdm.dll.sig"; break;
             }
             uint32_t n = 0; while (p[n]) n++;
             uint32_t o = 0;
@@ -227,6 +232,8 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
     if (idx < WV_IMPORT_COUNT && wv_streq(wv_names[idx], "QueryDosDeviceW")) {
         uint16_t *out = (uint16_t *)args[1];
         uint32_t mx = (uint32_t)args[2];
+        const uint16_t *dn = (const uint16_t *)args[0];
+        if (!dn || (dn[0] | 0x20) != 'c' || dn[1] != ':') return 0;   /* only C: exists */
         const char *tgt = "\\Device\\HarddiskVolume2";
         uint32_t n = 0; while (tgt[n]) n++;
         uint32_t o = 0;
@@ -466,6 +473,54 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         }
         return g_handles_next;                   /* fake thread handle */
     }
+    /* ---- round 109: real contents for the 6 HostFile handles ----
+       hd.img LBA map (see make_hd.py): 0x7001 chrome.exe, 0x7002 exe.sig,
+       0x7003 chrome.dll, 0x7004 dll.sig, 0x7005 widevinecdm.dll, 0x7006 wvcdm.sig */
+    if (idx == WI_ReadFile || idx == WI_GetFileSizeEx) {
+        static const uint32_t hf_lba[6] = { 65536, 74949, 74952, 698529, 2048, 743396 };
+        static const uint32_t hf_size[6] = { 4819096, 1427, 319271064, 1427, 22970008, 1427 };
+        static uint32_t hf_pos[6];
+        static uint8_t hf_sec[512];
+        uint64_t h = args[0];
+        if (h >= 0x7001 && h <= 0x7006) {
+            int i = (int)(h - 0x7001);
+            if (idx == WI_GetFileSizeEx) {
+                if (args[1]) *(uint64_t *)args[1] = hf_size[i];
+                return 1;
+            } else {
+                extern int ata_read_sector(uint32_t lba, void *dst);
+                uint64_t rf_ts = wv_rdtsc();
+                static uint64_t rf_t0, rf_sum; static uint32_t rf_n;
+                if (!rf_t0) rf_t0 = rf_ts;
+                uint8_t *out = (uint8_t *)args[1];
+                uint32_t n = (uint32_t)args[2], got = 0;
+                if ((uint64_t)sarg(args, 5)) {   /* lpOverlapped: explicit offset */
+                    uint8_t *ov = (uint8_t *)sarg(args, 5);
+                    hf_pos[i] = *(uint32_t *)(ov + 8);
+                }
+                while (got < n && hf_pos[i] < hf_size[i]) {
+                    uint32_t off = hf_pos[i] & 511;
+                    uint32_t take = 512 - off;
+                    if (take > n - got) take = n - got;
+                    if (take > hf_size[i] - hf_pos[i]) take = hf_size[i] - hf_pos[i];
+                    if (ata_read_sector(hf_lba[i] + (hf_pos[i] >> 9), hf_sec) != 0) break;
+                    for (uint32_t j = 0; j < take; j++) out[got + j] = hf_sec[off + j];
+                    got += take; hf_pos[i] += take;
+                }
+                uint64_t lp = args[3];            /* lpNumberOfBytesRead (r9) */
+                if (lp) *(uint32_t *)lp = got;
+                uint64_t rf_te = wv_rdtsc();
+                rf_sum += rf_te - rf_ts; rf_n++;
+                if ((rf_n & 63) == 0) {
+                    kputs("RFSTAT n="); kputh(rf_n, 8);
+                    kputs(" inner="); kputh(rf_sum, 16);
+                    kputs(" total="); kputh(rf_te - rf_t0, 16); kputc('\n');
+                }
+                return 1;
+            }
+        }
+        return 0;
+    }
     if (idx == WI_CloseHandle) return 1;
     if (idx == WI_SetEvent || idx == WI_ResetEvent) return 1;
     if (idx == WI_WaitForSingleObject || idx == WI_WaitForSingleObjectEx) return 0;
@@ -491,6 +546,17 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         return 0;
     }
     if (idx == WI_GetUserDefaultLCID) return 0x409;
+    if (idx == WI_CharUpperW) {            /* round 111: single-char or in-place wide string */
+        uint64_t a = args[0];
+        if ((a >> 16) == 0) {
+            uint32_t c = (uint32_t)a & 0xffff;
+            if (c >= 'a' && c <= 'z') c -= 32;
+            return c;
+        }
+        uint16_t *s = (uint16_t *)a;
+        if (s) for (; *s; s++) if (*s >= 'a' && *s <= 'z') *s -= 32;
+        return a;
+    }
     if (idx == WI_GetStringTypeW) {
         const uint16_t *src = (const uint16_t *)args[1];
         int cch = (int)args[2];
@@ -578,4 +644,49 @@ uint64_t wv_run_pending_thread(void) {
         kputs("[thread] deferred run returned "); kputh(r, 16); kputc('\n');
     }
     return r;
+}
+
+/* ---- round 109: guest-memory scan for plaintext ClientIdentification ---- */
+extern void hex_dump(const uint8_t *p, uint32_t n);
+void wv_scan_needle(const char *needle, uint64_t lo, uint64_t hi) {
+    int nl = 0; while (needle[nl]) nl++;
+    int hits = 0;
+    for (uint64_t pg = lo; pg < hi; pg += 0x1000) {
+        if (!pte_present_4k(pg)) continue;
+        uint8_t *p = (uint8_t *)pg;
+        for (int i = 0; i + nl <= 4096; i++) {
+            int k = 0; while (k < nl && p[i + k] == (uint8_t)needle[k]) k++;
+            if (k == nl) {
+                kputs("SCANHIT "); kputh(pg + i, 16); kputc('\n');
+                hits++;
+                /* dump the page before (if present) and this page */
+                if (pte_present_4k(pg - 0x1000)) hex_dump((const uint8_t *)(pg - 0x1000), 0x2000);
+                else hex_dump((const uint8_t *)pg, 0x1000);
+                kputc('\n');
+                i += nl - 1;
+            }
+        }
+    }
+    kputs("SCANDONE "); kputh((uint64_t)hits, 8); kputc('\n');
+}
+
+/* round 110: scan for an arbitrary byte pattern and dump 256 bytes around each hit */
+void wv_scan_blob(const uint8_t *pat, uint32_t plen, uint64_t lo, uint64_t hi) {
+    int hits = 0;
+    for (uint64_t pg = lo; pg < hi; pg += 0x1000) {
+        if (!pte_present_4k(pg)) continue;
+        uint8_t *p = (uint8_t *)pg;
+        for (uint32_t i = 0; i + plen <= 4096; i++) {
+            uint32_t k = 0; while (k < plen && p[i + k] == pat[k]) k++;
+            if (k == plen) {
+                kputs("BHIT "); kputh(pg + i, 16); kputc('\n');
+                hits++;
+                uint64_t hs = pg + i;
+                if ((hs & 0xfff) >= 128) hex_dump((const uint8_t *)(hs - 128), 256);
+                else hex_dump((const uint8_t *)pg, 256);
+                kputc('\n');
+            }
+        }
+    }
+    kputs("BDONE "); kputh((uint64_t)hits, 8); kputc('\n');
 }

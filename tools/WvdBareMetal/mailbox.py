@@ -21,6 +21,11 @@ MARK = 'waiting for license mailbox'
 
 
 def e9text():
+    q = os.environ.get('WV_E9FILE')
+    if q:
+        try:
+            with open(q, 'rb') as fq: return fq.read().decode('latin1')
+        except OSError: return ''
     out = []
     try:
         with open(LOG, 'r', errors='ignore') as f:
