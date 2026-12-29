@@ -34,6 +34,7 @@ static uint64_t g_tjbuf[8];
 static uint64_t g_thr_oldgs = 0;
 static int g_in_worker = 0;
 static int g_worker_stop_on_opt = 1;
+static int g_worker_stop_done = 0;     /* only the first worker stop uses the optional check */
 static int g_timer_pump_enabled = 0;   /* experiment: pump timers from wv_dispatch */
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
@@ -156,7 +157,8 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
 {
     uint64_t acopy[5] = { args[0], args[1], args[2], args[3], args[4] };
     args = acopy;                        /* re-entrancy: nested calls clobber wv_args */
-    if (g_in_worker && g_worker_stop_on_opt && *(volatile uint8_t *)(0x1815cfda8ULL + 0xc) == 1) {
+    if (g_in_worker && g_worker_stop_on_opt && !g_worker_stop_done && *(volatile uint8_t *)(0x1815cfda8ULL + 0xc) == 1) {
+        g_worker_stop_done = 1;
         g_in_worker = 0;
         wv_longjmp(g_tjbuf, 1);
     }
