@@ -318,3 +318,12 @@ int host_pump(void) {
     }
     return fired;
 }
+
+/* called at wv_dispatch top: let time pass + fire due timers (re-entrant) */
+void wv_timer_pump(void) {
+    static int pumping = 0;
+    if (!g_ntimers || pumping) return;
+    pumping = 1;
+    host_pump();
+    pumping = 0;
+}

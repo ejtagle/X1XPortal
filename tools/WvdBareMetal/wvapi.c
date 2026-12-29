@@ -149,10 +149,13 @@ extern uint64_t fio_dispatch(uint64_t i, uint64_t *args);
 
 uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
 {
+    uint64_t acopy[5] = { args[0], args[1], args[2], args[3], args[4] };
+    args = acopy;                        /* re-entrancy: nested calls clobber wv_args */
     if (g_in_worker && g_worker_stop_on_opt && *(volatile uint8_t *)(0x1815cfda8ULL + 0xc) == 1) {
         g_in_worker = 0;
         wv_longjmp(g_tjbuf, 1);
     }
+    { extern void wv_timer_pump(void); wv_timer_pump(); }
     if (idx >= 10000 && idx < 10050) return host_dispatch(idx - 10000, args);
     if (idx == 10050) return host_dispatch(50, args);
     if (idx >= 10100 && idx < 10108) return buf_dispatch(idx - 10100, args);

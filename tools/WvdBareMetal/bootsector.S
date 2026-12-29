@@ -66,6 +66,11 @@ read_loop:
     xor %ah, %ah
     shl $9, %ax             # count * 512
     add %ax, %bx
+    jnc 2f
+    mov %es, %ax
+    add $0x1000, %ax
+    mov %ax, %es
+2:
     movb read_count, %al
     subb %al, read_left
     jz read_done

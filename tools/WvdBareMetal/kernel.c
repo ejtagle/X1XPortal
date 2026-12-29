@@ -303,6 +303,8 @@ extern int host_pump(void);
 extern uint32_t host_get_msg_len(void);
 extern uint64_t host_get_msg_ptr(void);
 extern int host_get_msg_count(void);
+extern uint32_t host_get_session_len(void);
+extern uint64_t host_get_session_ptr(void);
 extern char wv_gethost_thunk[];
 extern char syscall_entry[];
 extern uint64_t sys_saved_rsp;
@@ -320,9 +322,6 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     kputs(" a5b="); kputh(*(uint64_t *)(sys_saved_rsp + 0x28), 16);
     kputs(" rip="); kputh(sys_saved_rcx, 16);
     kputs(" rsp="); kputh(sys_saved_rsp, 16);
-    kputs(" OPT="); kputh(*(uint8_t *)(0x1815cfda8ULL + 0xc), 2);
-    kputh(*(uint8_t *)(0x1815cfda8ULL + 0x40), 2);
-    kputh(*(uint8_t *)(0x1815cfda8ULL + 0x41), 2);
     kputc('\n');
     if (nr == 0xb7 && a2 >= 0x200000 && a2 < 0x220000) {
         for (int i = 0; i < 0x100; i++) ((uint8_t *)a2)[i] = 0;
@@ -337,8 +336,7 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     }
     if (nr == 0x12a) {                 /* NtQueryInformationProcess(handle, class, buf, len, ...) */
         kputs("  NtQueryInformationProcess class="); kputh(a2, 4);
-        kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4);
-        kputs(" G690="); kputh(*(uint32_t *)0x1807aa690ULL, 16); kputc('\n');
+        kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
         uint64_t rl = *(uint64_t *)(sys_saved_rsp + 0x28);   /* ReturnLength* */
         if (rl) *(uint32_t *)rl = 8;                          /* (0x1e also needs this) */
         if (a2 == 7) {                      /* ProcessDebugPort = 0 */
@@ -385,27 +383,8 @@ volatile uint64_t sys_trace_on = 0;
 uint64_t g_db_count = 0;
 
 void db_handler(uint64_t vec, uint64_t *frame) {
-    (void)vec;
-    uint64_t rip = frame[1];       /* frame: [vec][RIP][CS][RFLAGS][RSP][SS] */
-    if (rip == 0x1802280d3ULL) {
-        extern uint64_t ex_regs[16];
-        kputs("AT_CMP: rax="); kputh(ex_regs[0], 16);
-        kputs(" rcx="); kputh(ex_regs[2], 16);
-        kputs(" rdx="); kputh(ex_regs[3], 16);
-        kputc('\n');
-        kputs("AT_CMP_REGS:");
-        for (int i = 0; i < 15; i++) { kputc(' '); kputh(ex_regs[i], 16); }
-        kputc('\n');
-    }
-    if (g_db_count < 250000) {
-        ((volatile uint64_t *)0x1FC00000ULL)[g_db_count * 2] = rip;
-        ((volatile uint64_t *)0x1FC00000ULL)[g_db_count * 2 + 1] = frame[4];
-    }
-    g_db_count++;
-    if (g_db_count >= 250000) {
-        sys_trace_on = 0;
-        frame[3] &= ~0x100ULL;     /* clear TF -> stop single-stepping */
-    }
+    (void)vec; (void)frame;
+    /* TF single-step tracing removed (detectable anti-debug; not used). */
 }
 
 static void hex_dump(const uint8_t *p, uint32_t n) {
@@ -602,6 +581,27 @@ void kernel_main(void) {
             kputs("CHALLENGE_HEX:");
             hex_dump((const uint8_t *)host_get_msg_ptr(), host_get_msg_len());
             kputc('\n');
+        }
+        kputs("waiting for license mailbox(lba 50000)...\n");
+        {
+            uint8_t *mb = (uint8_t *)0x1FC00000ULL;
+            const char *mg = "WVMBOX01";
+            for (;;) {
+                ata_read_sector(50000, mb);
+                int ok = 1;
+                for (int q = 0; q < 8; q++) if (mb[q] != (uint8_t)mg[q]) { ok = 0; break; }
+                if (ok) break;
+            }
+            uint32_t rlen = *(uint32_t *)(mb + 8);
+            kputs("mailbox license len="); kputh(rlen, 8); kputc('\n');
+            uint32_t tot = 16 + rlen;
+            for (uint32_t s = 1; s * 512 < tot; s++) ata_read_sector(50000 + s, mb + s * 512);
+            kputs("calling UpdateSession promise=2...\n");
+            uint64_t up = win_call6(vt[5], cdm, 2, host_get_session_ptr(), (uint64_t)host_get_session_len(), (uint64_t)(mb + 16), rlen);
+            kputs("UpdateSession returned "); kputh(up, 16); kputc('\n');
+            for (int i = 0; i < 200; i++) host_pump();
+            kputs("after update: msg count="); kputh(host_get_msg_count(), 8);
+            kputs(" len="); kputh(host_get_msg_len(), 8); kputc('\n');
         }
     }
 
