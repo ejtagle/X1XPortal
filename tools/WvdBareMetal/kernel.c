@@ -75,6 +75,9 @@ void exception_report(uint64_t vec, uint64_t *sp) {
     for (int i = 0; i < 40; i++) { kputc(' '); kputh(stk[i], 16); }
     kputc('\n');
     kputs("STK-8:"); kputh(stk[-1], 16); kputc('\n');
+    kputs("OPTD:");
+    for (int i = 0; i < 10; i++) { kputc(' '); kputh(((uint64_t *)0x1815cfda8ULL)[i], 16); }
+    kputc('\n');
     uint64_t *peb = (uint64_t *)0x02001000;
     kputs("PEBDUMP:");
     for (int i = 0; i < 8; i++) { kputc(' '); kputh(peb[i], 16); }

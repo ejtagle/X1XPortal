@@ -21,6 +21,8 @@ if errorlevel 1 goto fail
 if errorlevel 1 goto fail
 "%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c wincall.S -o wincall.o
 if errorlevel 1 goto fail
+"%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c wvjmp.S -o wvjmp.o
+if errorlevel 1 goto fail
 "%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c isrstubs.S -o isrstubs.o
 if errorlevel 1 goto fail
 "%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c wvextra.S -o wvextra.o
@@ -31,7 +33,7 @@ if errorlevel 1 goto fail
 if errorlevel 1 goto fail
 "%CLANG%" --target=x86_64-elf -ffreestanding -nostdlib -c syscall.S -o syscall.o
 if errorlevel 1 goto fail
-"%LLD%" -T linker.ld -o kernel.bin kstart.o kernel.o wvapi.o wvimports.o wincall.o isrstubs.o wvextra.o wvhost.o wvhoststubs.o syscall.o
+"%LLD%" -T linker.ld -o kernel.bin kstart.o kernel.o wvapi.o wvimports.o wincall.o wvjmp.o isrstubs.o wvextra.o wvhost.o wvhoststubs.o syscall.o
 if errorlevel 1 goto fail
 
 echo BUILD_OK

@@ -290,6 +290,9 @@ uint64_t host_dispatch(uint64_t i, uint64_t *args) {
     }
     if (i == 17) {                        /* RequestStorageId(host, version) */
         kputs("[host] RequestStorageId version="); kputh(args[1], 8); kputc('\n');
+        static const uint8_t sid[16] = { 'x','1','x','w','v','-','s','t','o','r','a','g','e','-','1','!' };
+        if (g_cdm_vtbl) win_call4(g_cdm_vtbl[18], g_cdm, args[1], (uint64_t)sid, 16);
+        kputs("[host] SetStorageId called\n");
         return 0;
     }
     if (i == 18) {                        /* ReportMetrics(host, name, value) */

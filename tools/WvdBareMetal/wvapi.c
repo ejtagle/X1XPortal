@@ -25,9 +25,15 @@ static int g_run_thread_sync = 0;   /* 1 = run worker threads synchronously (exp
 int wv_run_deferred_threads = 0;    /* 1 = call wv_run_pending_thread() after InitializeCdmModule_4 */
 static uint64_t g_thr_fn[8], g_thr_param[8];
 static int g_nthr = 0, g_thr_ran = 0;
-static int g_run_thread_with_teb = 0;  /* experiment: worker with own TEB+TLS copy */
+static int g_run_thread_with_teb = 1;  /* experiment: worker with own TEB+TLS copy */
 static uint64_t wv_rdmsr(uint32_t msr) { uint32_t lo, hi; asm volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(msr)); return ((uint64_t)hi << 32) | lo; }
 static void wv_wrmsr(uint32_t msr, uint64_t v) { asm volatile("wrmsr"::"c"(msr),"a"((uint32_t)v),"d"((uint32_t)(v >> 32))); }
+extern uint64_t wv_setjmp(uint64_t *buf);
+extern void wv_longjmp(uint64_t *buf, uint64_t val);
+static uint64_t g_tjbuf[8];
+static uint64_t g_thr_oldgs = 0;
+static int g_in_worker = 0;
+static int g_worker_stop_on_opt = 1;
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
@@ -143,6 +149,10 @@ extern uint64_t fio_dispatch(uint64_t i, uint64_t *args);
 
 uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
 {
+    if (g_in_worker && g_worker_stop_on_opt && *(volatile uint8_t *)(0x1815cfda8ULL + 0xc) == 1) {
+        g_in_worker = 0;
+        wv_longjmp(g_tjbuf, 1);
+    }
     if (idx >= 10000 && idx < 10050) return host_dispatch(idx - 10000, args);
     if (idx == 10050) return host_dispatch(50, args);
     if (idx >= 10100 && idx < 10108) return buf_dispatch(idx - 10100, args);
@@ -382,10 +392,18 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
             *(uint64_t *)(teb2 + 0x58) = arr2;
             *(uint64_t *)(teb2 + 0x30) = teb2;
             kputs("[thread] own TEB="); kputh(teb2, 16); kputs(" tls="); kputh(blk2, 16); kputc('\n');
-            wv_wrmsr(0xC0000101, teb2);
-            uint64_t rr2 = win_call3(start, param, 0, 0);
-            wv_wrmsr(0xC0000101, oldgs);
-            kputs("[thread] own-teb start returned "); kputh(rr2, 16); kputc('\n');
+            g_thr_oldgs = oldgs;
+            if (wv_setjmp(g_tjbuf) == 0) {
+                wv_wrmsr(0xC0000101, teb2);
+                g_in_worker = 1;
+                uint64_t rr2 = win_call3(start, param, 0, 0);
+                g_in_worker = 0;
+                wv_wrmsr(0xC0000101, oldgs);
+                kputs("[thread] own-teb start returned "); kputh(rr2, 16); kputc('\n');
+            } else {
+                wv_wrmsr(0xC0000101, g_thr_oldgs);
+                kputs("[thread] worker stopped after engaging optional\n");
+            }
         }
         return g_handles_next;                   /* fake thread handle */
     }
