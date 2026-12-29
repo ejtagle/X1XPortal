@@ -22,6 +22,9 @@ static uint64_t g_heap = 0x12000000ULL;
 static uint64_t g_valloc = 0x13000000ULL;
 static uint64_t g_handles_next = 0x6000;
 static int g_run_thread_sync = 0;   /* 1 = run worker threads synchronously (experimental; traps) */
+int wv_run_deferred_threads = 0;    /* 1 = call wv_run_pending_thread() after InitializeCdmModule_4 */
+static uint64_t g_thr_fn[8], g_thr_param[8];
+static int g_nthr = 0, g_thr_ran = 0;
 
 extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
@@ -354,6 +357,7 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         g_handles_next += 4;
         kputs("[thread] CreateThread start="); kputh(start, 16);
         kputs(" param="); kputh(param, 16); kputc('\n');
+        if (start && g_nthr < 8) { g_thr_fn[g_nthr] = start; g_thr_param[g_nthr] = param; g_nthr++; }
         if (start && g_run_thread_sync) {
             /* run the worker synchronously (we have no real scheduler) */
             uint64_t rr = win_call3(start, param, 0, 0);
@@ -458,4 +462,19 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         return 1;
     }
     return 0;
+}
+
+/* Run queued worker threads (they were registered via CreateThread).
+   Called from kernel_main after InitializeCdmModule_4 returns. */
+uint64_t wv_run_pending_thread(void) {
+    uint64_t r = 0;
+    while (g_thr_ran < g_nthr) {
+        uint64_t s = g_thr_fn[g_thr_ran], p = g_thr_param[g_thr_ran];
+        g_thr_ran++;
+        kputs("[thread] deferred run start="); kputh(s, 16);
+        kputs(" param="); kputh(p, 16); kputc('\n');
+        r = win_call3(s, p, 0, 0);
+        kputs("[thread] deferred run returned "); kputh(r, 16); kputc('\n');
+    }
+    return r;
 }

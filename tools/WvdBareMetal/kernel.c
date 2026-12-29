@@ -558,6 +558,8 @@ void kernel_main(void) {
     kputs("calling InitializeCdmModule_4...\n");
     uint64_t rr = win_call3(IMAGE_BASE + 0x1d4cd0ULL, 0, 0, 0);
     kputs("InitializeCdmModule_4 returned "); kputh(rr, 16); kputc('\n');
+    { extern uint64_t wv_run_pending_thread(void); extern int wv_run_deferred_threads;
+      if (wv_run_deferred_threads) wv_run_pending_thread(); }
     kputs("calling GetCdmVersion...\n");
     uint64_t vv = win_call3(IMAGE_BASE + 0x1d5040ULL, 0, 0, 0);
     kputs("GetCdmVersion returned "); kputh(vv, 16); kputc('\n');
