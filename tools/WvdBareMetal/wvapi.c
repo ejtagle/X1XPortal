@@ -409,9 +409,9 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
                 kputs("[thread] worker stopped after engaging optional\n");
                 /* force optional#1/#2 engaged (used as booleans) */
                 *(uint32_t *)(0x1815cfda8ULL + 0x8) = 1;
-                *(uint32_t *)(0x1815cfda8ULL + 0x10) = 1;
+                *(uint32_t *)(0x1815cfda8ULL + 0x10) = 0;
                 *(uint8_t *)(0x1815cfda8ULL + 0x14) = 1;
-                kputs("[thread] forced optional1=1 optional2=1\n");
+                kputs("[thread] forced optional1=1 optional2=0\n");
             }
         }
         return g_handles_next;                   /* fake thread handle */
