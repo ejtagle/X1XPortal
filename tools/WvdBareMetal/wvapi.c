@@ -248,7 +248,6 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
         uint16_t *out = (uint16_t *)args[1];
         uint32_t mx = (uint32_t)args[2];
         const uint16_t *dn = (const uint16_t *)args[0];
-        { static int qdn; if (qdn < 8) { kputs("QDDin:"); for (int qi=0; qi<24 && dn && dn[qi]; qi++) kputc((char)dn[qi]); kputc(10); qdn++; } }
         if (!dn || (dn[0] | 0x20) != 'c' || dn[1] != ':') return 0;   /* only C: exists */
         const char *tgt = "\\Device\\HarddiskVolume2";
         uint32_t n = 0; while (tgt[n]) n++;
@@ -720,4 +719,15 @@ uint64_t wv_alloc_phys(uint64_t pages) {
     uint64_t r = (g_phys_next + 0xfff) & ~0xfffULL;
     g_phys_next = r + pages * 0x1000;
     return r;
+}
+
+
+/* round 155: read-trap for the HostFile path page (#PF recovery) */
+static uint64_t g_pf_va, g_pf_pa;
+void wv_set_trap_page(uint64_t va, uint64_t pa) { g_pf_va = va; g_pf_pa = pa; }
+void wv_unmap_4k_export(uint64_t va) { unmap_4k(va); }
+void wv_map_4k_export(uint64_t va, uint64_t pa) { map_phys_4k(va, pa); }
+int wv_fix_pf(uint64_t cr2) {
+    if (g_pf_va && cr2 >= g_pf_va && cr2 < g_pf_va + 0x1000) { map_phys_4k(g_pf_va, g_pf_pa); return 1; }
+    return 0;
 }

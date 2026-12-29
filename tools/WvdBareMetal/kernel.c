@@ -55,7 +55,7 @@ struct idt_entry {
 static struct idt_entry g_idt[256];
 extern uint64_t isr_table[256];
 
-void exception_report(uint64_t vec, uint64_t *sp) {
+int exception_report(uint64_t vec, uint64_t *sp) {
     extern uint64_t ex_regs[16];
     kputs("\n!!! EXCEPTION vec="); kputh(vec, 2); kputc('\n');
     for (int i = 0; i < 8; i++) { kputh(sp[i], 16); kputc(' '); }
@@ -81,7 +81,12 @@ void exception_report(uint64_t vec, uint64_t *sp) {
         if (v >= 0x180000000ULL && v < 0x181000000ULL) { kputc(' '); kputh(v, 16); }
     }
     kputc('\n');
+    if (vec == 14) {
+        extern int wv_fix_pf(uint64_t cr2);
+        if (wv_fix_pf(cr2)) { kputs("PF-RECOVER\n"); return 1; }
+    }
     for (;;) __asm__ volatile("hlt");
+    return 0;
 }
 
 static void idt_install(void) {
@@ -533,7 +538,18 @@ void kernel_main(void) {
     kputs("calling VerifyCdmHost_0...\n");
     {
         uint8_t *hp = (uint8_t *)0x1F900000ULL;      /* HostFile[3] */
-        uint16_t *sp = (uint16_t *)0x1F900200ULL;    /* wide strings */
+        uint64_t path_va = 0x300000000ULL;           /* round 155: separate 4K mapping for strings */
+        {
+            extern uint64_t wv_alloc_phys(uint64_t pages);
+            extern void wv_map_4k_export(uint64_t va, uint64_t pa);
+            extern void wv_set_trap_page(uint64_t va, uint64_t pa);
+            extern void wv_unmap_4k_export(uint64_t va);
+            uint64_t ppa = wv_alloc_phys(1);
+            wv_map_4k_export(path_va, ppa);
+            zero_range(path_va, 0x1000);
+            wv_set_trap_page(path_va, ppa);
+        }
+        uint16_t *sp = (uint16_t *)0x300000000ULL;   /* wide strings (4K page) */
         const char *names[3] = {
             "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
             "C:\\Program Files\\Google\\Chrome\\Application\\159.0.8154.113\\chrome.dll",
@@ -545,6 +561,7 @@ void kernel_main(void) {
             uint64_t *e = (uint64_t *)(hp + i * 24);
             e[0] = (uint64_t)p0; e[1] = 0x7001 + i * 2; e[2] = 0x7002 + i * 2;
         }
+        { extern void wv_unmap_4k_export(uint64_t va); wv_unmap_4k_export(path_va); }
         uint64_t vr = win_call3(0x1801d5050ULL, (uint64_t)hp, 3, 0);
         kputs("VerifyCdmHost_0 returned "); kputh(vr, 16); kputc('\n');
     }

@@ -1052,9 +1052,30 @@ isr_common:
     movq (%rsp), %rdi        # vector number
     cmpq $1, %rdi
     je db_path
+    movq %rsp, db_frame(%rip)
     movq %rsp, %rsi          # frame
     andq $-16, %rsp
     call exception_report
+    testq %rax, %rax
+    jz 1f
+    movq db_frame(%rip), %rsp
+    addq $16, %rsp           # drop vector + error code
+    movq ex_regs+0(%rip), %rax
+    movq ex_regs+8(%rip), %rbx
+    movq ex_regs+16(%rip), %rcx
+    movq ex_regs+24(%rip), %rdx
+    movq ex_regs+32(%rip), %rsi
+    movq ex_regs+40(%rip), %rdi
+    movq ex_regs+48(%rip), %rbp
+    movq ex_regs+56(%rip), %r8
+    movq ex_regs+64(%rip), %r9
+    movq ex_regs+72(%rip), %r10
+    movq ex_regs+80(%rip), %r11
+    movq ex_regs+88(%rip), %r12
+    movq ex_regs+96(%rip), %r13
+    movq ex_regs+104(%rip), %r14
+    movq ex_regs+112(%rip), %r15
+    iretq
 1:  hlt
     jmp 1b
 db_path:
