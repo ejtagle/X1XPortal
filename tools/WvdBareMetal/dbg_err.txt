@@ -1,0 +1,6 @@
+00000000000i[      ] debugger using rc file 'G:\workspace\X1XPortal\tools\WvdBareMetal\dbg_cmds.txt'.
+00000000000i[      ] reading configuration from G:\workspace\X1XPortal\tools\WvdBareMetal\bochs.ini
+00000000000i[      ] installing win32 module as the Bochs GUI
+00000000000i[      ] using log file G:\workspace\X1XPortal\tools\WvdBareMetal\bochs.log
+
+Bochs is exiting. Press ENTER when you're ready to close this window.

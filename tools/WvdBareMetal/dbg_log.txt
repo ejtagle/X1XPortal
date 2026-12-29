@@ -1,0 +1,59 @@
+Bochs internal debugger, type 'help' for help or 'c' to continue
+Switching to CPU0
+Next at t=0
+(0) [0x0000fffffff0] f000:fff0 (unk. ctxt): jmpf 0xf000:e05b          ; ea5be000f0
+lbreak 0x1802280d3
+c
+(0) Breakpoint 1, 0x00000001802280d3 in ?? ()
+Next at t=1007595210
+(0) [0x0000042280d3] 0018:00000001802280d3 (unk. ctxt): cmp qword ptr ss:[rsp+328], 0x0000000000000000 ; 4883bc244801000000
+r
+rax: 00000001_802280ca
+rbx: 00000000_aaaaaaaa
+rcx: 00000000_e8e2cf3a
+rdx: 00000000_00001fdd
+rsp: 00000000_0020f870
+rbp: aaaaaaaa_aaaaaaaa
+rsi: 00000001_807a51a4
+rdi: 00000000_0020fee0
+r8 : 00000000_0000001a
+r9 : aaaaaaaa_aaaaaaaa
+r10: 00000000_aaaaaaaa
+r11: aaaaaaaa_aaaaaaaa
+r12: 00003150_00080040
+r13: 00000000_aaaaaaaa
+r14: aaaaaaaa_aaaaaaaa
+r15: aaaaaaaa_aaaaaaaa
+rip: 00000001_802280d3
+eflags: 0x00000006: id vip vif ac vm rf nt IOPL=0 of df if tf sf zf af PF cf
+x /16gx 0x20f870
+[bochs]:
+0x000000000020f870 <bogus+       0>:	0xaaaaaaaaaaaaaaaa	0xaaaaaaaaaaaaaaaa
+0x000000000020f880 <bogus+      16>:	0x00000000	0x00000000
+0x000000000020f890 <bogus+      32>:	0x00000000	0x00000000
+0x000000000020f8a0 <bogus+      48>:	0x00000000	0x00000000
+0x000000000020f8b0 <bogus+      64>:	0x00000000	0x00000000
+0x000000000020f8c0 <bogus+      80>:	0x00000000	0x00000000
+0x000000000020f8d0 <bogus+      96>:	0xc81e20e500000000	0xfdbf029c5a1f5ea4
+0x000000000020f8e0 <bogus+     112>:	0xbe325a89762c7a6c	0xb01658684aef0c
+x /16gx 0x20f9f0
+[bochs]:
+0x000000000020f9f0 <bogus+       0>:	0x0020fea8	0xaaaaaaaaaaaaaaaa
+0x000000000020fa00 <bogus+      16>:	0xaaaaaaaaaaaaaaaa	0xaaaaaaaaaaaaaaaa
+0x000000000020fa10 <bogus+      32>:	0xaaaaaaaaaaaaaaaa	0xaaaaaaaaaaaaaaaa
+0x000000000020fa20 <bogus+      48>:	0x00000000	0x19900000000
+0x000000000020fa30 <bogus+      64>:	0x1d300000078	0x19500000174
+0x000000000020fa40 <bogus+      80>:	0xdd00000076	0x0000005a
+0x000000000020fa50 <bogus+      96>:	0xaaaaaaaaaaaaaaaa	0x0020fe00
+0x000000000020fa60 <bogus+     112>:	0x185098b60	0x0020fe00
+x /8gx 0x20f9d0
+[bochs]:
+0x000000000020f9d0 <bogus+       0>:	0x00000000	0x1850d5980
+0x000000000020f9e0 <bogus+      16>:	0xaaaaaaaaaaaaaaaa	0x5fa57187a3c22606
+0x000000000020f9f0 <bogus+      32>:	0x0020fea8	0xaaaaaaaaaaaaaaaa
+0x000000000020fa00 <bogus+      48>:	0xaaaaaaaaaaaaaaaa	0xaaaaaaaaaaaaaaaa
+deref 0x20f9f0 1
+0x000000000020fea8
+deref 0x20f9f0 2
+0x02d836f5d2289c0c
+<bochs:1> 

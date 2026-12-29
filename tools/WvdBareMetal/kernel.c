@@ -314,6 +314,7 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     kputs(" a3="); kputh(a3, 16);
     kputs(" a4="); kputh(a4, 16);
     kputs(" a5="); kputh(*(uint64_t *)(sys_saved_rsp + 0x50), 16);
+    kputs(" a5b="); kputh(*(uint64_t *)(sys_saved_rsp + 0x28), 16);
     kputs(" rip="); kputh(sys_saved_rcx, 16);
     kputs(" rsp="); kputh(sys_saved_rsp, 16);
     kputc('\n');
@@ -331,8 +332,26 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     if (nr == 0x12a) {                 /* NtQueryInformationProcess(handle, class, buf, len, ...) */
         kputs("  NtQueryInformationProcess class="); kputh(a2, 4);
         kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
-        if (a2 == 7 && a3) *(uint64_t *)a3 = 0;   /* ProcessDebugPort = 0 */
-        sys_trace_on = 0;                          /* TF trace off for this run (patched branch) */
+        uint64_t rl = *(uint64_t *)(sys_saved_rsp + 0x28);   /* ReturnLength* */
+        if (rl) *(uint32_t *)rl = 8;                          /* (0x1e also needs this) */
+        if (a2 == 7) {                      /* ProcessDebugPort = 0 */
+            if (a3) *(uint64_t *)a3 = 0;
+            kputs("  ProcessDebugPort=0 retlen=8\n");
+            return 0;
+        }
+        if (a2 == 0x1e) {                   /* ProcessDebugObjectHandle: no debugger */
+            if (a3) *(uint64_t *)a3 = 0;
+            kputs("  ProcessDebugObjectHandle -> STATUS_PORT_NOT_SET\n");
+            return 0xC0000353ULL;
+        }
+        if (a2 == 0x1f) {                   /* ProcessDebugFlags: NoDebugInherit=1 */
+            if (a3) *(uint32_t *)a3 = 1;
+            kputs("  ProcessDebugFlags -> 1 retlen=8\n");
+            return 0;
+        }
+        /* NOTE: TF single-stepping is DETECTABLE anti-debug (RFLAGS.TF). Disabled;
+           use the Bochs debugger instead. */
+        sys_trace_on = 0;
     }
     return 0;
 }
@@ -348,6 +367,9 @@ void db_handler(uint64_t vec, uint64_t *frame) {
         kputs("AT_CMP: rax="); kputh(ex_regs[0], 16);
         kputs(" rcx="); kputh(ex_regs[2], 16);
         kputs(" rdx="); kputh(ex_regs[3], 16);
+        kputc('\n');
+        kputs("AT_CMP_REGS:");
+        for (int i = 0; i < 15; i++) { kputc(' '); kputh(ex_regs[i], 16); }
         kputc('\n');
     }
     if (g_db_count < 250000) {

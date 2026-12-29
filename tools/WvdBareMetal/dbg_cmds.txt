@@ -1,0 +1,8 @@
+lbreak 0x1802280d3
+c
+r
+x /16gx 0x20f870
+x /16gx 0x20f9f0
+x /8gx 0x20f9d0
+deref 0x20f9f0 1
+deref 0x20f9f0 2
