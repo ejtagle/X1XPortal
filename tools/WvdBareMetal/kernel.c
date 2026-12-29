@@ -75,43 +75,12 @@ void exception_report(uint64_t vec, uint64_t *sp) {
     for (int i = 0; i < 40; i++) { kputc(' '); kputh(stk[i], 16); }
     kputc('\n');
     kputs("STK-8:"); kputh(stk[-1], 16); kputc('\n');
-    kputs("OPTD:");
-    for (int i = 0; i < 10; i++) { kputc(' '); kputh(((uint64_t *)0x1815cfda8ULL)[i], 16); }
-    kputc('\n');
-    uint64_t *peb = (uint64_t *)0x02001000;
-    kputs("PEBDUMP:");
-    for (int i = 0; i < 8; i++) { kputc(' '); kputh(peb[i], 16); }
-    kputc('\n');
-    uint64_t pg = ex_regs[1] & ~0xfffULL;
-    if (pg >= 0x315000000000ULL && pg < 0x315002000000ULL) {
-        kputs("MEMPAGE@rbx:");
-        for (int i = 0; i < 16; i++) { kputc(' '); kputh(*(uint64_t *)(pg + 8 * i), 16); }
-        kputc('\n');
-    }
     kputs("CODEREFS:");
     for (int i = 0; i < 512; i++) {
         uint64_t v = stk[i];
         if (v >= 0x180000000ULL && v < 0x181000000ULL) { kputc(' '); kputh(v, 16); }
     }
     kputc('\n');
-    {
-        extern uint64_t g_db_count;
-        uint64_t dn = g_db_count;
-        kputs("DBTRACE n="); kputh(dn, 16); kputc('\n');
-        uint64_t start = dn > 400 ? dn - 400 : 0;
-        for (uint64_t i = start; i < dn; i++) {
-            kputs("DT "); kputh(((volatile uint64_t *)0x1FC00000ULL)[i * 2], 16);
-            kputc(' '); kputh(((volatile uint64_t *)0x1FC00000ULL)[i * 2 + 1], 16); kputc('\n');
-        }
-    }
-    kputs("LOWMEM:");
-    for (int i = 0; i < 32; i++) { kputc(' '); kputh(*(uint64_t *)((uint64_t)i * 8), 16); }
-    kputc('\n');
-    if (fr[0] < 0x10000) {
-        kputs("RIPBYTES:");
-        for (int i = 0; i < 16; i++) { kputc(' '); kputh(*(uint8_t *)(fr[0] + i), 2); }
-        kputc('\n');
-    }
     for (;;) __asm__ volatile("hlt");
 }
 
@@ -537,6 +506,22 @@ void kernel_main(void) {
     uint64_t r = win_call3(entry, IMAGE_BASE, 1, 0);
     kputs("DllMain returned "); kputh(r, 16); kputc('\n');
 
+    syscall_init();
+    kputs("calling VerifyCdmHost_0...\n");
+    {
+        uint8_t *hp = (uint8_t *)0x1F900000ULL;      /* HostFile[3] */
+        uint16_t *sp = (uint16_t *)0x1F900200ULL;    /* wide strings */
+        const char *names[3] = { "chrome.exe", "chrome.dll", "widevinecdm.dll" };
+        for (int i = 0; i < 3; i++) {
+            uint16_t *p0 = sp;
+            for (const char *q = names[i]; *q; q++) { *sp++ = (uint16_t)(uint8_t)*q; }
+            *sp++ = 0;
+            uint64_t *e = (uint64_t *)(hp + i * 24);
+            e[0] = (uint64_t)p0; e[1] = 0x7001 + i * 2; e[2] = 0x7002 + i * 2;
+        }
+        uint64_t vr = win_call3(0x1801d5050ULL, (uint64_t)hp, 3, 0);
+        kputs("VerifyCdmHost_0 returned "); kputh(vr, 16); kputc('\n');
+    }
     kputs("calling InitializeCdmModule_4...\n");
     uint64_t rr = win_call3(IMAGE_BASE + 0x1d4cd0ULL, 0, 0, 0);
     kputs("InitializeCdmModule_4 returned "); kputh(rr, 16); kputc('\n');
@@ -547,7 +532,6 @@ void kernel_main(void) {
     kputs("GetCdmVersion returned "); kputh(vv, 16); kputc('\n');
 
     host_init();
-    syscall_init();
     kputs("calling CreateCdmInstance(11, com.widevine.alpha, 16, gethost, 0)...\n");
     uint64_t cdm = win_call6(IMAGE_BASE + 0x1d4d90ULL, 11,
                              (uint64_t)"com.widevine.alpha", 16,
@@ -578,30 +562,36 @@ void kernel_main(void) {
         kputs("msg count="); kputh(host_get_msg_count(), 8);
         kputs(" msg len="); kputh(host_get_msg_len(), 8); kputc('\n');
         if (host_get_msg_len()) {
-            kputs("CHALLENGE_HEX:");
-            hex_dump((const uint8_t *)host_get_msg_ptr(), host_get_msg_len());
-            kputc('\n');
-        }
-        kputs("waiting for license mailbox(lba 50000)...\n");
-        {
             uint8_t *mb = (uint8_t *)0x1FC00000ULL;
             const char *mg = "WVMBOX01";
-            for (;;) {
-                ata_read_sector(50000, mb);
-                int ok = 1;
-                for (int q = 0; q < 8; q++) if (mb[q] != (uint8_t)mg[q]) { ok = 0; break; }
-                if (ok) break;
+            uint32_t last_seq = 0;
+            int prev_count = host_get_msg_count();
+            for (int round = 0; round < 8; round++) {
+                kputs("CHALLENGE_HEX:");
+                hex_dump((const uint8_t *)host_get_msg_ptr(), host_get_msg_len());
+                kputc('\n');
+                kputs("waiting for license mailbox(lba 50000)...\n");
+                uint32_t seq = 0;
+                for (;;) {
+                    ata_read_sector(50000, mb);
+                    int ok = 1;
+                    for (int q = 0; q < 8; q++) if (mb[q] != (uint8_t)mg[q]) { ok = 0; break; }
+                    if (ok) { seq = *(uint32_t *)(mb + 12); if (seq != last_seq) break; }
+                }
+                last_seq = seq;
+                uint32_t rlen = *(uint32_t *)(mb + 8);
+                kputs("mailbox license len="); kputh(rlen, 8); kputc('\n');
+                uint32_t tot = 16 + rlen;
+                for (uint32_t s = 1; s * 512 < tot; s++) ata_read_sector(50000 + s, mb + s * 512);
+                kputs("calling UpdateSession promise="); kputh(2 + round, 8); kputc('\n');
+                uint64_t up = win_call6(vt[5], cdm, 2 + round, host_get_session_ptr(), (uint64_t)host_get_session_len(), (uint64_t)(mb + 16), rlen);
+                kputs("UpdateSession returned "); kputh(up, 16); kputc('\n');
+                for (int i = 0; i < 200; i++) host_pump();
+                kputs("after update: msg count="); kputh(host_get_msg_count(), 8);
+                kputs(" len="); kputh(host_get_msg_len(), 8); kputc('\n');
+                if (host_get_msg_count() == prev_count) break;
+                prev_count = host_get_msg_count();
             }
-            uint32_t rlen = *(uint32_t *)(mb + 8);
-            kputs("mailbox license len="); kputh(rlen, 8); kputc('\n');
-            uint32_t tot = 16 + rlen;
-            for (uint32_t s = 1; s * 512 < tot; s++) ata_read_sector(50000 + s, mb + s * 512);
-            kputs("calling UpdateSession promise=2...\n");
-            uint64_t up = win_call6(vt[5], cdm, 2, host_get_session_ptr(), (uint64_t)host_get_session_len(), (uint64_t)(mb + 16), rlen);
-            kputs("UpdateSession returned "); kputh(up, 16); kputc('\n');
-            for (int i = 0; i < 200; i++) host_pump();
-            kputs("after update: msg count="); kputh(host_get_msg_count(), 8);
-            kputs(" len="); kputh(host_get_msg_len(), 8); kputc('\n');
         }
     }
 

@@ -40,6 +40,10 @@ extern uint64_t wv_thunks[WV_IMPORT_COUNT];
 extern char wv_extra_ProcessPrng[];
 extern uint64_t win_call3(uint64_t fn, uint64_t a, uint64_t b, uint64_t c);
 
+static int wv_streq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
 static void wputs(const uint16_t *s) {
     if (!s) { kputs("(null)"); return; }
     while (*s) { kputc((char)(*s < 128 ? *s : '?')); s++; }
@@ -163,12 +167,31 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
     if (idx >= 10200 && idx < 10208) return fio_dispatch(idx - 10200, args);
     if (idx >= WV_EXT_BASE && idx < 10000) {
         int k = (int)(idx - WV_EXT_BASE);
-        kputs("[ext] ");
-        kputs((k >= 0 && k < WV_EXT_MAX && wv_ext_names[k]) ? wv_ext_names[k] : "?");
+        const char *nm = (k >= 0 && k < WV_EXT_MAX && wv_ext_names[k]) ? wv_ext_names[k] : "?";
+        kputs("[ext] "); kputs(nm);
         kputs(" a0="); kputh(args[0], 16);
         kputs(" a1="); kputh(args[1], 16);
         kputs(" a2="); kputh(args[2], 16);
         kputc('\n');
+        if (wv_streq(nm, "GetFinalPathNameByHandleW")) {
+            uint16_t *buf = (uint16_t *)args[1];
+            uint32_t cch = (uint32_t)args[2];
+            const char *p = "";
+            switch (args[0]) {
+                case 0x7001: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"; break;
+                case 0x7002: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe.sig"; break;
+                case 0x7003: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.dll"; break;
+                case 0x7004: p = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.dll.sig"; break;
+                case 0x7005: p = "C:\\Program Files\\Google\\Chrome\\Application\\widevinecdm.dll"; break;
+                case 0x7006: p = "C:\\Program Files\\Google\\Chrome\\Application\\widevinecdm.dll.sig"; break;
+            }
+            uint32_t n = 0; while (p[n]) n++;
+            uint32_t o = 0;
+            while (o < n && o + 1 < cch) { buf[o] = (uint16_t)(uint8_t)p[o]; o++; }
+            if (cch) buf[o] = 0;
+            kputs("  -> "); kputs(p); kputc('\n');
+            return (cch > n) ? n : n + 1;
+        }
         return 0;
     }
     if (idx < WV_IMPORT_COUNT) {
@@ -408,10 +431,10 @@ uint64_t wv_dispatch(uint64_t idx, uint64_t *args)
                 wv_wrmsr(0xC0000101, g_thr_oldgs);
                 kputs("[thread] worker stopped after engaging optional\n");
                 /* force optional#1/#2 engaged (used as booleans) */
-                *(uint32_t *)(0x1815cfda8ULL + 0x8) = 1;
+                *(uint32_t *)(0x1815cfda8ULL + 0x8) = 0;
                 *(uint32_t *)(0x1815cfda8ULL + 0x10) = 0;
                 *(uint8_t *)(0x1815cfda8ULL + 0x14) = 1;
-                kputs("[thread] forced optional1=1 optional2=0\n");
+                kputs("[thread] forced optional1=0 optional2=0\n");
             }
         }
         return g_handles_next;                   /* fake thread handle */
