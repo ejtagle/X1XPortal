@@ -317,6 +317,9 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     kputs(" a5b="); kputh(*(uint64_t *)(sys_saved_rsp + 0x28), 16);
     kputs(" rip="); kputh(sys_saved_rcx, 16);
     kputs(" rsp="); kputh(sys_saved_rsp, 16);
+    kputs(" OPT="); kputh(*(uint8_t *)(0x1815cfda8ULL + 0xc), 2);
+    kputh(*(uint8_t *)(0x1815cfda8ULL + 0x40), 2);
+    kputh(*(uint8_t *)(0x1815cfda8ULL + 0x41), 2);
     kputc('\n');
     if (nr == 0xb7 && a2 >= 0x200000 && a2 < 0x220000) {
         for (int i = 0; i < 0x100; i++) ((uint8_t *)a2)[i] = 0;

@@ -90,9 +90,89 @@ uint64_t buf_dispatch(uint64_t i, uint64_t *args) {
     return 0;
 }
 
+struct Fio {
+    uint64_t vtbl;      /* 0 */
+    uint64_t client;    /* 8 */
+    uint64_t name_ptr;  /* 16 */
+    uint32_t name_len;  /* 24 */
+    uint32_t opened;    /* 28 */
+};
+#define FIO_MAXFILES 16
+static struct {
+    uint64_t name_ptr; uint32_t name_len; uint32_t size; uint64_t data_ptr;
+} g_files[FIO_MAXFILES];
+static int g_nfiles = 0;
+
+static int fio_find(uint64_t np, uint32_t nl) {
+    for (int i = 0; i < g_nfiles; i++) {
+        if (g_files[i].name_len == nl) {
+            const uint8_t *a = (const uint8_t *)g_files[i].name_ptr;
+            const uint8_t *b = (const uint8_t *)np;
+            int eq = 1;
+            for (uint32_t k = 0; k < nl; k++) if (a[k] != b[k]) { eq = 0; break; }
+            if (eq) return i;
+        }
+    }
+    return -1;
+}
+static void fio_pname(uint64_t np, uint32_t nl) {
+    kputc('"');
+    for (uint32_t i = 0; i < nl && i < 120; i++) {
+        char c = ((const char *)np)[i];
+        kputc((c >= 32 && c < 127) ? c : '?');
+    }
+    kputc('"');
+}
+
 uint64_t fio_dispatch(uint64_t i, uint64_t *args) {
-    (void)args;
-    kputs("[fio] method "); kputh(i, 4); kputc('\n');
+    struct Fio *f = (struct Fio *)args[0];
+    uint64_t *cv = f->client ? *(uint64_t **)f->client : 0;
+    if (i == 0) {                                  /* Open(self, name, nameSize) */
+        uint64_t np = args[1]; uint32_t nl = (uint32_t)args[2];
+        kputs("[fio] Open "); fio_pname(np, nl);
+        kputs(" len="); kputh(nl, 8); kputc('\n');
+        if (f->opened) {
+            kputs("[fio] Open -> inUse\n");
+            if (cv) win_call3(cv[0], f->client, 1, 0);
+            return 0;
+        }
+        f->name_ptr = np; f->name_len = nl; f->opened = 1;
+        if (cv) win_call3(cv[0], f->client, 0, 0);
+        return 0;
+    }
+    if (i == 1) {                                  /* Read(self) */
+        int idx = f->name_len ? fio_find(f->name_ptr, f->name_len) : -1;
+        uint64_t dp = 0; uint32_t ds = 0;
+        if (idx >= 0) { dp = g_files[idx].data_ptr; ds = g_files[idx].size; }
+        kputs("[fio] Read "); fio_pname(f->name_ptr, f->name_len);
+        kputs(" -> "); kputh(ds, 8); kputc('\n');
+        if (cv) win_call4(cv[1], f->client, 0, dp, ds);
+        return 0;
+    }
+    if (i == 2) {                                  /* Write(self, data, size) */
+        uint64_t dp = args[1]; uint32_t ds = (uint32_t)args[2];
+        kputs("[fio] Write "); fio_pname(f->name_ptr, f->name_len);
+        kputs(" size="); kputh(ds, 8); kputc('\n');
+        int idx = fio_find(f->name_ptr, f->name_len);
+        if (idx < 0 && g_nfiles < FIO_MAXFILES) {
+            idx = g_nfiles++;
+            g_files[idx].name_ptr = f->name_ptr;
+            g_files[idx].name_len = f->name_len;
+            g_files[idx].data_ptr = 0; g_files[idx].size = 0;
+        }
+        if (idx >= 0) {
+            uint64_t nd = arena_alloc(ds ? ds : 1);
+            memcopy((void *)nd, (const void *)dp, ds);
+            g_files[idx].data_ptr = nd; g_files[idx].size = ds;
+        }
+        if (cv) win_call3(cv[2], f->client, 0, 0);
+        return 0;
+    }
+    if (i == 3) {                                  /* Close(self) */
+        kputs("[fio] Close\n");
+        f->opened = 0;
+        return 0;
+    }
     return 0;
 }
 
@@ -200,8 +280,13 @@ uint64_t host_dispatch(uint64_t i, uint64_t *args) {
     }
     if (i == 15) { kputs("[host] OnDeferredInitializationDone\n"); return 0; }
     if (i == 16) {                        /* CreateFileIO(host, client) */
-        kputs("[host] CreateFileIO client="); kputh(args[1], 16); kputc('\n');
-        return 0;                         /* not implemented yet */
+        struct Fio *f = (struct Fio *)arena_alloc(sizeof(struct Fio));
+        f->vtbl = (uint64_t)g_fio_vtbl;
+        f->client = args[1];
+        f->name_ptr = 0; f->name_len = 0; f->opened = 0;
+        kputs("[host] CreateFileIO client="); kputh(args[1], 16);
+        kputs(" -> "); kputh((uint64_t)f, 16); kputc('\n');
+        return (uint64_t)f;
     }
     if (i == 17) {                        /* RequestStorageId(host, version) */
         kputs("[host] RequestStorageId version="); kputh(args[1], 8); kputc('\n');
