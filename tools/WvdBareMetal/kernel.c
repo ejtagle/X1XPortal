@@ -331,7 +331,8 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     }
     if (nr == 0x12a) {                 /* NtQueryInformationProcess(handle, class, buf, len, ...) */
         kputs("  NtQueryInformationProcess class="); kputh(a2, 4);
-        kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
+        kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4);
+        kputs(" G690="); kputh(*(uint32_t *)0x1807aa690ULL, 16); kputc('\n');
         uint64_t rl = *(uint64_t *)(sys_saved_rsp + 0x28);   /* ReturnLength* */
         if (rl) *(uint32_t *)rl = 8;                          /* (0x1e also needs this) */
         if (a2 == 7) {                      /* ProcessDebugPort = 0 */
@@ -346,12 +347,30 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
         }
         if (a2 == 0x1f) {                   /* ProcessDebugFlags: NoDebugInherit=1 */
             if (a3) *(uint32_t *)a3 = 1;
-            kputs("  ProcessDebugFlags -> 1 retlen=8\n");
+            if (rl) *(uint32_t *)rl = 4;
+            kputs("  ProcessDebugFlags -> 1 retlen=4\n");
             return 0;
         }
         /* NOTE: TF single-stepping is DETECTABLE anti-debug (RFLAGS.TF). Disabled;
            use the Bochs debugger instead. */
         sys_trace_on = 0;
+    }
+    if (nr == 0x19e) {                 /* NtSetInformationThread(-2, 0x11 ThreadHideFromDebugger, NULL, 0) */
+        kputs("  NtSetInformationThread class="); kputh(a2, 4);
+        kputs(" len="); kputh(a4, 4); kputc('\n');
+        return 0;
+    }
+    if (nr == 0x12c) {                 /* NtQueryInformationThread */
+        kputs("  NtQueryInformationThread class="); kputh(a2, 4);
+        kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
+        if (a2 == 0x11) {              /* ThreadHideFromDebugger: hidden=TRUE */
+            if (a3) *(uint8_t *)a3 = 1;
+            uint64_t rl = *(uint64_t *)(sys_saved_rsp + 0x28);
+            if (rl) *(uint32_t *)rl = 1;
+            kputs("  ThreadHideFromDebugger -> 1\n");
+            return 0;
+        }
+        return 0;
     }
     return 0;
 }
