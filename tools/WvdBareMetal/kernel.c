@@ -332,7 +332,7 @@ uint64_t syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
         kputs("  NtQueryInformationProcess class="); kputh(a2, 4);
         kputs(" buf="); kputh(a3, 16); kputs(" len="); kputh(a4, 4); kputc('\n');
         if (a2 == 7 && a3) *(uint64_t *)a3 = 0;   /* ProcessDebugPort = 0 */
-        sys_trace_on = 1;                          /* single-step trace from here */
+        sys_trace_on = 0;                          /* TF trace off for this run (patched branch) */
     }
     return 0;
 }
@@ -343,6 +343,13 @@ uint64_t g_db_count = 0;
 void db_handler(uint64_t vec, uint64_t *frame) {
     (void)vec;
     uint64_t rip = frame[1];       /* frame: [vec][RIP][CS][RFLAGS][RSP][SS] */
+    if (rip == 0x1802280d3ULL) {
+        extern uint64_t ex_regs[16];
+        kputs("AT_CMP: rax="); kputh(ex_regs[0], 16);
+        kputs(" rcx="); kputh(ex_regs[2], 16);
+        kputs(" rdx="); kputh(ex_regs[3], 16);
+        kputc('\n');
+    }
     if (g_db_count < 250000) {
         ((volatile uint64_t *)0x1FC00000ULL)[g_db_count * 2] = rip;
         ((volatile uint64_t *)0x1FC00000ULL)[g_db_count * 2 + 1] = frame[4];
