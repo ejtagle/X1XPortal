@@ -2784,3 +2784,22 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
 3. Try the older Firefox CDM 4.10.2557.0 (12.4MB) — older builds may be less hardened.
 4. Investigate whether the .wvd is obtained via a provisioning procedure (generate keypair +
    get cert from Widevine CA) rather than extracting an existing protected key.
+
+
+### WVD-EXTRACTION Round 1 (cont.) — DLL .rdata is encrypted at rest => transient-key model confirmed
+
+* Scanned widevinecdm.dll (22.9MB) directly: 0 plaintext RSA keys. PE section entropy:
+  .text H=6.794 (obfuscated/virtualized code), .rdata H=7.975 (14.9MB, essentially FULLY
+  encrypted/compressed), .data H=2.066. One 60KB high-entropy blob in .rdata @ file_off 0x7c1000.
+* Combined with the bare-metal result (no plaintext key in post-signing RAM, but service cert +
+  widevine strings present), this confirms the user hypothesis: the CDM stores its material
+  ENCRYPTED at rest and decrypts it transiently at runtime. The device private key therefore exists
+  in plaintext only inside the RSA-modexp window during CreateSession signing, then is cleared /
+  re-wrapped — so after-the-fact memory dumps (round 44 in-process AND this bare-metal capture)
+  cannot see it.
+* Implication: extraction requires capturing memory DURING the signing computation (transient
+  window), not after. Candidate techniques: (1) interleave heap snapshots around the CDM async
+  host_pump processing that drives CreateSession; (2) hardware watchpoints / execution breakpoints
+  on the modexp code once located; (3) QEMU tcg memory-write tracing during CreateSession.
+* The two ~60KB RAM high-entropy blobs and the .rdata 60KB blob are candidate encrypted key/VM
+  material but are unidentifiable without the runtime decryption scheme/key.
