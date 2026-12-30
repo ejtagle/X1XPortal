@@ -2927,3 +2927,18 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
        .rdata blob or /data storage) into OpenSSL BIGNUM/RSA form.
     4. Recover the decryption scheme/key (or capture the unwrapped bignum during a controlled signing run).
     5. Assemble + validate the .wvd (build_wvd.py + pywidevine, already verified ready).
+### WVD-EXTRACTION Round 8 (cont.) — AES-NI kernel located intact in .text; modexp still to pin
+
+* tools/WvdExtract/scan_crypto_ops.py opcode scan of .text (7.9MB):
+    AESENC x163, AESENCLAST x38, AESDEC x150, AESDECLAST x25 — ALL in ONE tight cluster at
+    vaddr ~0x1389a-0x15d98 (file_off ~0x12c9a-0x15198). => the OpenSSL CRYPTOGAMS AES-NI assembly
+    kernel is present as INTACT native code (not virtualized) at that range. This is the AES
+    unwrap/encrypt surface (key unwrap + client_id crypto); disassemble it + find callers to reach
+    the key-unwrap routine.
+* ADCX (66 0F 38 F6) / ADOX (66 0F 38 F7) = 0 occurrences; MULX-ish only 6 scattered => the
+    "Montgomery Multiplication with scatter/gather" bignum kernel is NOT native adcx/adox code.
+    The RSA modexp either uses imul-based loops or is obfuscated/virtualized elsewhere. Next:
+    locate modexp via imul/mul chain patterns near bignum callers, or dynamic tracing during signing.
+* Plan refinement: (a) disassemble AES-NI cluster + trace callers -> key-unwrap (AES decrypt of the
+    stored/encrypted key); (b) locate RSA modexp (imul patterns or dynamic); (c) capture unwrapped
+    bignum operands (d,n) during a controlled signing run; (d) assemble+validate .wvd.
