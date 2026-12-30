@@ -1,0 +1,6 @@
+lbreak 0x180157e0
+lbreak 0x18015850
+lbreak 0x18015b40
+lbreak 0x18015d50
+c
+r
