@@ -2966,3 +2966,15 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
   bare-metal QEMU gdbstub hardware breakpoint at these wrapper entries / AES kernel during CDM init +
   signing, inspect call args (key ptr / iv ptr / ciphertext) at each hit to catch the key unwrap and
   read the plaintext private key; alternatively disassemble around 0x5989d8 / 0x5c0aef.
+### WVD-EXTRACTION Round 11 — working disassembly tooling + AES wrapper structure peeked
+
+* llvm-objdump --start-address/--stop-address returned empty on this PE (section-mapping issue);
+  capstone over raw bytes (file_off = vaddr - 0xc00 for .text) disassembles correctly => use capstone
+  for all further DLL disassembly.
+* Wrapper @0x5c0aef (one of the 8 external AES callers): calls AES kernel entries 0x15b40 / 0x15850
+  with rcx=rdi, r8=rsi, edx=size ([rbx+0x18]*8); loads .rdata blob pointers via RIP-relative lea and
+  stores them to [rsi+0xf8]/[rsi+0x100] => an AES encrypt/decrypt wrapper that references the
+  encrypted .rdata blobs. Confirms the unwrap/crypto surface is reachable here.
+* Static chain-tracing through this obfuscated code is slow; the direct path to the unwrapped private
+  key remains a dynamic hardware breakpoint (bare-metal gdbstub) at these wrapper/AES entries during
+  CDM init+signing, reading call args + buffers at each hit. Next: set that up.
