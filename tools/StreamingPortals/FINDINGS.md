@@ -2991,3 +2991,13 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
   CDM init/signing; capture the key-unwrap hit (read input ciphertext + output plaintext) => recover
   the device private key; then assemble+validate .wvd. Double-check capture-mode reg indices against
   QEMU x86-64 g-packet layout (rip at index 16; arg regs rax..r15 order).
+### WVD-EXTRACTION Round 13 — in-flight breakpoint capture harness launched
+
+* Prior capture_key.py was the OLD post-signing dump (monitor stop + dump-guest-memory) which misses
+  the transient key. New approach: hardware breakpoints at the AES kernel entries DURING the run.
+* tools/WvdBareMetal/bm_capture.py: launches bare-metal QEMU (floppy+hd, monitor :4444, gdbstub
+  :12347), arms RSP hw breakpoints at runtime 0x180000000+{0x157e0,0x15850,0x15b40,0x15d50}, and on
+  each stop logs raw regs + memory windows at candidate arg slots to bm_capture.log (25-min window).
+* Launched as background job pwsh-f6450df3bd84430f. QEMU boots ~10 min then reaches CDM init/signing;
+  breakpoints should catch the key-unwrap / modexp hits. Next round: inspect bm_capture.log for hits +
+  reconstruct the private key from captured operand buffers; verify reg-slot mapping vs QEMU g-packet.
