@@ -2978,3 +2978,16 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
 * Static chain-tracing through this obfuscated code is slow; the direct path to the unwrapped private
   key remains a dynamic hardware breakpoint (bare-metal gdbstub) at these wrapper/AES entries during
   CDM init+signing, reading call args + buffers at each hit. Next: set that up.
+### WVD-EXTRACTION Round 12 — gdbstub RSP client built + validated (dynamic capture enabled)
+
+* No system gdb available, so hardware breakpoints/watchpoints via QEMU gdbstub require a custom
+  RSP client. tools/WvdExtract/gdbstub_client.py implements: TCP connect, +/- ack + stop-reply
+  handling, read regs (g), read memory (m), hardware exec breakpoints (Z0 / z0), continue/step, and
+  a capture loop that logs rip + arg registers + memory at each hit.
+* Validated against a trivial QEMU gdbstub (-S, tcp::12399): connected, regs packet parsed,
+  hbreak set + removed OK. => dynamic breakpoint capture of the CDM is now unblocked.
+* Next: launch bare-metal QEMU running widevinecdm.dll with gdbstub; arm hbreaks at the AES kernel
+  entries (runtime 0x180000000 + {0x157e0,0x15850,0x15b40,0x15d50}) and/or wrapper entries; run to
+  CDM init/signing; capture the key-unwrap hit (read input ciphertext + output plaintext) => recover
+  the device private key; then assemble+validate .wvd. Double-check capture-mode reg indices against
+  QEMU x86-64 g-packet layout (rip at index 16; arg regs rax..r15 order).
