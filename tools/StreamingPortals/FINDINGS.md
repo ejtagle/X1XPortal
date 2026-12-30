@@ -2942,3 +2942,14 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
 * Plan refinement: (a) disassemble AES-NI cluster + trace callers -> key-unwrap (AES decrypt of the
     stored/encrypted key); (b) locate RSA modexp (imul patterns or dynamic); (c) capture unwrapped
     bignum operands (d,n) during a controlled signing run; (d) assemble+validate .wvd.
+### WVD-EXTRACTION Round 9 — AES kernel access model mapped
+
+* tools/WvdExtract/scan_aes_callers.py: 105 direct call/jmp land inside the AES-NI cluster, but
+  caller+target both lie within 0x1389a-0x15d98 => these are INTERNAL dispatch of the CRYPTOGAMS
+  kernel (aesenc/aesdec variant jumps), not external wrappers. qword pointer refs into the cluster
+  from non-.text sections = 0 => the AES kernel is NOT reached via function-pointer/vtable tables;
+  it is entered by direct .text calls from wrapper functions located OUTSIDE the cluster.
+* Next RE steps: (1) filter the 105 to callers whose vaddr is OUTSIDE the cluster (= the AES wrapper
+  entry points); (2) disassemble those wrappers to find the key-unwrap call site (what buffer/key/IV
+  is decrypted); (3) locate the RSA modexp (imul chains, since adcx/adox absent); (4) capture the
+  unwrapped bignum operands during a controlled bare-metal signing run; (5) assemble+validate .wvd.
