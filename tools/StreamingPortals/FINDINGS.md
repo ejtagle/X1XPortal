@@ -2953,3 +2953,16 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
   entry points); (2) disassemble those wrappers to find the key-unwrap call site (what buffer/key/IV
   is decrypted); (3) locate the RSA modexp (imul chains, since adcx/adox absent); (4) capture the
   unwrapped bignum operands during a controlled bare-metal signing run; (5) assemble+validate .wvd.
+### WVD-EXTRACTION Round 10 — external AES wrapper call sites located
+
+* scan_aes_callers.py (filtered): of 105 direct calls into the AES-NI cluster, only 8 are EXTERNAL
+  (caller vaddr outside 0x1389a-0x15d98) => the CDM's AES wrapper functions:
+    0x15dcd -> 0x15d50
+    0x5989d8 -> 0x15b40 ; 0x598a0c -> 0x15850
+    0x5c0aef -> 0x15b40 ; 0x5c0b2f -> 0x15850 ; 0x5c0b8b -> 0x15b40 ; 0x5c0bd8 -> 0x15850 ; 0x5c0be6 -> 0x157e0
+  Targets 0x157e0/0x15850/0x15b40/0x15d50 are AES kernel entry variants (dec/enc/gcm). The two caller
+  clusters (~0x5989xx, ~0x5c0axx) are the wrapper functions to target for the key-unwrap path.
+* Next: dynamic capture is more direct than static chain-tracing through obfuscated wrappers — set a
+  bare-metal QEMU gdbstub hardware breakpoint at these wrapper entries / AES kernel during CDM init +
+  signing, inspect call args (key ptr / iv ptr / ciphertext) at each hit to catch the key unwrap and
+  read the plaintext private key; alternatively disassemble around 0x5989d8 / 0x5c0aef.

@@ -30,9 +30,10 @@ for i in range(len(body)-5):
         tgt = tva + i + 5 + rel
         if LO <= tgt <= HI:
             callers.append((tva+i, tgt))
-print(f'direct call/jmp into AES cluster: {len(callers)}')
-for cv, tv in callers[:20]:
-    print(f'   caller vaddr=0x{cv:x} -> 0x{tv:x}')
+ext = [(cv, tv) for cv, tv in callers if not (LO <= cv <= HI)]
+print(f'direct call/jmp into AES cluster: {len(callers)} (EXTERNAL callers outside cluster: {len(ext)})')
+for cv, tv in ext[:25]:
+    print(f'   EXTERNAL caller vaddr=0x{cv:x} -> 0x{tv:x}')
 
 # (b) qword pointer refs anywhere (.data/.rdata/.rsrc etc.) pointing into cluster
 ptrs = []
