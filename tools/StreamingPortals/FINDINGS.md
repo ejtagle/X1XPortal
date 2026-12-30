@@ -3001,3 +3001,13 @@ high-entropy blobs are candidate encrypted material but unidentifiable without t
 * Launched as background job pwsh-f6450df3bd84430f. QEMU boots ~10 min then reaches CDM init/signing;
   breakpoints should catch the key-unwrap / modexp hits. Next round: inspect bm_capture.log for hits +
   reconstruct the private key from captured operand buffers; verify reg-slot mapping vs QEMU g-packet.
+### WVD-EXTRACTION Round 14 — anti-debug constraint confirmed; Bochs runs env to completion
+
+* USER WARNING: Widevine actively detects hardware breakpoints + uses anti-debugging (DR-register reads,
+  code-integrity/CRC, TSC/timing). QEMU gdbstub Z0 hw breakpoints are a detectable "trace" => abandoned.
+  The traceless route is Bochs's debugger (emulator-internal breakpoints: no guest DR regs, no 0xCC patch).
+* Prior bochs.log e9 debug output ends with "KDONE" => the bare-metal kernel previously ran to completion
+  under Bochs (env boots + CDM loads + kernel finishes). COM1.log absent (cleaned). So Bochs boot path works.
+* Remaining challenge: wire Bochs debugger breakpoints at the AES/modexp entries during a run and dump the
+  key operands at the hit, then confirm anti-debug tolerates it. If Widevine's TSC/integrity checks still
+  detect Bochs, this avenue may be infeasible (as user warned). No key extracted yet; crypto surface mapped.
